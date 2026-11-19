@@ -93,6 +93,13 @@ ApplicationWindow {
     property Component sessionSettingsPageComponent: sessionSettingsPageComponent
     property bool sendImmediately: sendImmediatelySetting.value !== undefined
                                    ? sendImmediatelySetting.value : false
+    // Settings → Input & Voice: whether the composer stays open while the agent
+    // works (off unless the user turns it on; off is the locked composer), and
+    // what a message sent meanwhile does: steer the running turn or queue the
+    // next.
+    property bool sendWhileBusy: sendWhileBusySetting.value === true
+    property string busyDelivery: busyDeliverySetting.value === app.kDeliveryQueue
+                                  ? app.kDeliveryQueue : app.kDeliverySteer
     // OpenCode Console device-login state (worker → QML): {state,url,code,message}.
     property var consoleLogin: ({ "state": "idle", "url": "", "code": "", "message": "" })
     // Verification URL already opened in the browser (auto-open only once).
@@ -579,6 +586,14 @@ ApplicationWindow {
         key: "/apps/harbour-opencode/sendImmediately"
     }
     ConfigurationValue {
+        id: sendWhileBusySetting
+        key: "/apps/harbour-opencode/sendWhileBusy"
+    }
+    ConfigurationValue {
+        id: busyDeliverySetting
+        key: "/apps/harbour-opencode/busyDelivery"
+    }
+    ConfigurationValue {
         id: showReasoningSetting
         key: "/apps/harbour-opencode/showReasoning"
     }
@@ -919,7 +934,7 @@ ApplicationWindow {
                         var text = line.substring(app.kSttTag.length).replace(/^\s+/, "")
                         if (text !== "") {
                             if (app.inputMode === "voice" || app.sendImmediately) {
-                                bridge.send_prompt(text, "")
+                                bridge.send_prompt(text, app.deliveryNow())
                             } else {
                                 app.dictated(text)
                             }
@@ -1269,7 +1284,14 @@ ApplicationWindow {
         app.attachments = a
     }
 
-    function send(text) {
+    // The delivery a send uses now: the setting while the agent works, the
+    // server default ("") otherwise, where steer and queue behave the same.
+    function deliveryNow() {
+        return (app.pollBusy && app.sendWhileBusy) ? app.busyDelivery : ""
+    }
+
+    // `delivery`: steer, queue, or empty for the server default.
+    function send(text, delivery) {
         app.pokePoll()
         var t = ("" + text).trim()
         // Only files the current model can read are sent; the chips of the
@@ -1283,9 +1305,9 @@ ApplicationWindow {
         // No bubble here: the prompt shows as pending (pendingInbox) and
         // enters the chat when the server delivers it.
         if (files.length > 0)
-            bridge.send_prompt_files(t, JSON.stringify(files.map(function(f) { return f.path })), "")
+            bridge.send_prompt_files(t, JSON.stringify(files.map(function(f) { return f.path })), delivery || "")
         else
-            bridge.send_prompt(t, "")
+            bridge.send_prompt(t, delivery || "")
         app.attachments = []
     }
 
@@ -1670,6 +1692,8 @@ ApplicationWindow {
     onSoundOnFinishChanged: { soundOnFinishSetting.value = app.soundOnFinish; soundOnFinishSetting.sync() }
     onSoundOnPermissionChanged: { soundOnPermissionSetting.value = app.soundOnPermission; soundOnPermissionSetting.sync() }
     onSendImmediatelyChanged: { sendImmediatelySetting.value = app.sendImmediately; sendImmediatelySetting.sync() }
+    onSendWhileBusyChanged: { sendWhileBusySetting.value = app.sendWhileBusy; sendWhileBusySetting.sync() }
+    onBusyDeliveryChanged: { busyDeliverySetting.value = app.busyDelivery; busyDeliverySetting.sync() }
     onShowReasoningChanged: { showReasoningSetting.value = app.showReasoning; showReasoningSetting.sync() }
     onPttVibrateChanged: { pttVibrateSetting.value = app.pttVibrate; pttVibrateSetting.sync() }
     onDingSoundChanged: { if (app.dingSound) dingSetting.value = app.dingSound; dingSetting.sync() }

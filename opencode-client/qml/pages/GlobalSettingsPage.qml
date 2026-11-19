@@ -378,6 +378,40 @@ Item {
             // already split into "Downloaded · Recognition" and
             // "Downloaded · Synthesis" sections, with the active model marked ✓.
 
+            // — While the agent works: steering and queueing.
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                text: qsTr("While the agent works")
+                color: Theme.secondaryHighlightColor
+                font.pixelSize: appWindow.fs(Theme.fontSizeSmall)
+                topPadding: Theme.paddingMedium
+            }
+
+            TextSwitch {
+                text: qsTr("Keep the input open")
+                description: qsTr("Write and send messages while the agent is working. When this is off, the input is locked until it finishes.")
+                checked: appWindow.sendWhileBusy
+                onCheckedChanged: appWindow.sendWhileBusy = checked
+            }
+
+            ComboBox {
+                label: qsTr("Delivery")
+                enabled: appWindow.sendWhileBusy
+                // The values are single words so they always fit beside the
+                // label; the description explains the one chosen.
+                description: currentIndex === 1
+                             ? qsTr("Your message waits until the agent has finished, then goes out as a new prompt. Hold the send button to steer with a single message instead.")
+                             : qsTr("The agent reads your message after its current step and can change course. Hold the send button to queue a single message instead.")
+                currentIndex: appWindow.busyDelivery === appWindow.kDeliveryQueue ? 1 : 0
+                menu: ContextMenu {
+                    MenuItem { text: qsTr("Steer") }
+                    MenuItem { text: qsTr("Queue") }
+                }
+                onCurrentIndexChanged: appWindow.busyDelivery = currentIndex === 1
+                                       ? appWindow.kDeliveryQueue : appWindow.kDeliverySteer
+            }
+
             // — Dictation: a separate section about sending recognized text.
             Label {
                 x: Theme.horizontalPageMargin
