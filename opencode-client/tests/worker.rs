@@ -512,6 +512,33 @@ async fn a_steer_lands_between_the_answer_and_its_continuation() {
     .await;
 }
 
+/// A stop that interrupts a run leaves the status to the run's own
+/// `execution.interrupted`; until then the app stays busy.
+#[tokio::test]
+async fn a_stop_leaves_the_status_to_the_runs_events() {
+    with_worker(|s| s.interrupted = true, |r| async move {
+        r.busy().await;
+        r.command(Cmd::Abort { id: SES.into() });
+        r.until("the stop is sent", |r| r.calls().iter().any(|c| c == "abort:ses1:false")).await;
+        assert_eq!(r.status(), STATUS_BUSY);
+        r.send(v2keys::EXECUTION_INTERRUPTED, serde_json::json!({ "sessionID": SES }));
+        r.until("idle", |r| r.status() == STATUS_IDLE).await;
+    })
+    .await;
+}
+
+/// A stop when nothing was running (a missed turn end): no event will come,
+/// so the app stops looking busy at once.
+#[tokio::test]
+async fn a_stop_with_nothing_running_returns_to_idle() {
+    with_worker(|s| s.interrupted = false, |r| async move {
+        r.busy().await;
+        r.command(Cmd::Abort { id: SES.into() });
+        r.until("idle", |r| r.status() == STATUS_IDLE).await;
+    })
+    .await;
+}
+
 fn user_line(text: &str, id: &str) -> String {
     format!("{USER_PREFIX}{text}{MSG_ID_OPEN}{id}{TAG_CLOSE}")
 }
@@ -642,6 +669,26 @@ async fn a_steer_keeps_the_turns_tools_and_a_queued_prompt_starts_the_next_turn(
             position(&lines, "second answer"),
         );
         assert!(a < q && q < b, "answer {a}, queued prompt {q}, next answer {b}: {lines:?}");
+    })
+    .await;
+}
+
+/// Stop tapped twice: both reach the server, and the app stays busy until
+/// the run's own `execution.interrupted`; the steer is then parked.
+#[tokio::test]
+async fn a_stop_tapped_twice_waits_for_the_runs_end() {
+    with_worker(|s| s.interrupted = true, |r| async move {
+        r.busy().await;
+        r.server.lock().unwrap().inbox = items(&[("msg_s", "fix it", "steer")]);
+        r.enqueued("msg_s", "fix it", "steer");
+        r.until("pending", |r| r.has("msg_s", INBOX_STATE_PENDING)).await;
+        r.command(Cmd::Abort { id: SES.into() });
+        r.command(Cmd::Abort { id: SES.into() });
+        r.until("both stops are sent", |r| r.calls().iter().filter(|c| *c == "abort:ses1:false").count() == 2).await;
+        assert_eq!(r.status(), STATUS_BUSY);
+        r.send(v2keys::EXECUTION_INTERRUPTED, serde_json::json!({ "sessionID": SES }));
+        r.until("idle", |r| r.status() == STATUS_IDLE).await;
+        assert_eq!(r.inbox(), vec![("msg_s".to_string(), INBOX_STATE_PAUSED.to_string())]);
     })
     .await;
 }

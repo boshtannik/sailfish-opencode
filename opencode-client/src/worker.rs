@@ -1086,8 +1086,15 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 continue;
                             }
                             match client.abort(id, false).await {
-                                Ok(_) => {
-                                    log::info!("abort {id}");
+                                // The run stops: its `execution.interrupted`
+                                // sets the status, through the dispatcher like
+                                // every turn change. Setting Idle here as well
+                                // would flicker when the server resumes at once.
+                                Ok(true) => log::info!("abort {id}"),
+                                // Nothing was running (a turn end we missed):
+                                // no event will come, so stop looking busy.
+                                Ok(false) => {
+                                    log::info!("abort {id}: nothing was running");
                                     set_server_status(&status, &markers::ServerConnectionStatus::Idle);
                                 }
                                 Err(e) => log::error!("abort: {e}"),
