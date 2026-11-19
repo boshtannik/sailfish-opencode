@@ -8,9 +8,8 @@
 //! Mirrored on the QML side in `opencode-client/qml/harbour-opencode.qml`
 //! (readonly constants `kTsOpen`, `kTsClose`, `kThinkTag`, `kUserPrefix`,
 //! `kSvcOpen`, `kErrOpen`, `kTagClose`, `kErrTag`, `kSttTag`, `kTtsTag`,
-//! `kTtsStopTag`, `kSttDoneTag`, `kArgSep`, `kMsgIdOpen`, `kSetMsgIdTag`,
-//! `kRevertedTag`, `kInboxState*`, `kToolTag`, `kPartIdOpen`, `kClearFeedTag`,
-//! plus helpers
+//! `kTtsStopTag`, `kSttDoneTag`, `kArgSep`, `kMsgIdOpen`, `kRevertedTag`,
+//! `kInboxState*`, `kToolTag`, `kPartIdOpen`, `kClearFeedTag`, plus helpers
 //! `stripTs`, `lineIs`, `partIdOf`, `stripPartId`, `liveIndexOf`). Keep both
 //! files in sync: only change a marker here and in the QML mirror.
 
@@ -45,12 +44,8 @@ pub const USER_PREFIX: &str = ">>> ";
 /// Message-id marker, appended to the TAIL of a user-history line:
 /// `[[t:<ms>]]>>> <text>[[m:<messageID>]]`. The id is the server `messageID`,
 /// needed to offer revert/fork on that bubble. Only the worker attaches it
-/// (from history — the live path learns the id via [`SET_MSG_ID_TAG`]).
+/// (from history, and when the server delivers a prompt).
 pub const MSG_ID_OPEN: &str = "[[m:";
-/// Control line carrying the id of the just-sent user message
-/// (`[[msgid]]<messageID>`): the worker learns it from `message.updated`
-/// (role=user) and QML attaches it to the last user bubble that lacks an id.
-pub const SET_MSG_ID_TAG: &str = "[[msgid]]";
 /// Control line carrying the session revert flag (`[[reverted]]<0|1>`): QML
 /// shows a "Restore" banner while the tail is reverted.
 pub const REVERTED_TAG: &str = "[[reverted]]";

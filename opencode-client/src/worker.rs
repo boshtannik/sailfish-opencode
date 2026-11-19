@@ -1446,14 +1446,9 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 }
                                 set_server_status(&status, &markers::ServerConnectionStatus::Idle);
                             }
-                            // v2 returns the user-message id in the response:
-                            // hand it straight to QML so the fresh bubble offers
-                            // revert/fork, no SSE wait needed.
-                            Ok(Some(id)) => {
-                                if let Ok(mut q) = worker_pending.lock() {
-                                    q.push(format!("{SET_MSG_ID_TAG}{id}"));
-                                }
-                            }
+                            // The chat line, with its id, is added when the
+                            // server delivers the prompt (session.inbox.delivered).
+                            Ok(Some(_)) => {}
                             // No id in the answer: a server anomaly on v2
                             // (the id is part of a successful response).
                             Ok(None) => {

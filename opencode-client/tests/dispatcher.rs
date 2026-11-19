@@ -868,6 +868,44 @@ fn input_left_after_a_successful_run_is_paused() {
     assert_eq!(state.inbox.user_entries()[0].state, EntryState::Paused);
 }
 
+fn pushed(fx: &Fixture) -> Vec<String> {
+    fx.pending.lock().unwrap().clone()
+}
+
+/// A prompt enters the chat when the server delivers it, as a user line
+/// carrying its message id (so revert/fork work on it at once).
+#[test]
+fn a_delivered_prompt_enters_the_chat_once() {
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    let mut state = inbox_state();
+    state.inbox.sent("msg_1", "look", &["/home/u/a.png".into()], opencode_client::types::v2::Delivery::Steer);
+    let r = serde_json::json!({ "sessionID": "ses1", "inboxID": "msg_1" });
+    run(&mut fx, &mut state, k::SESSION_INBOX_DELIVERED, r.clone());
+    run(&mut fx, &mut state, k::SESSION_INBOX_DELIVERED, r);
+    let lines = pushed(&fx);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let body = opencode_client::markers::user_text_with_attachments("look", &["a.png".to_string()]);
+    use opencode_client::markers::{MSG_ID_OPEN, TAG_CLOSE, USER_PREFIX};
+    assert!(lines[0].ends_with(&format!("{USER_PREFIX}{body}{MSG_ID_OPEN}msg_1{TAG_CLOSE}")), "{}", lines[0]);
+}
+
+#[test]
+fn deliveries_that_are_not_our_prompts_add_no_line() {
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    let mut state = inbox_state();
+    let compaction = serde_json::json!({
+        "sessionID": "ses1", "inboxID": "msg_c",
+        "item": { "type": "compaction", "payload": {}, "delivery": "steer" }
+    });
+    run(&mut fx, &mut state, k::SESSION_INBOX_ENQUEUED, compaction);
+    run(&mut fx, &mut state, k::SESSION_INBOX_DELIVERED, serde_json::json!({ "sessionID": "ses1", "inboxID": "msg_c" }));
+    run(&mut fx, &mut state, k::SESSION_INBOX_ENQUEUED, enqueued_user("msg_2", "steer"));
+    run(&mut fx, &mut state, k::SESSION_INBOX_DELIVERED, serde_json::json!({ "sessionID": "ses2", "inboxID": "msg_2" }));
+    assert!(pushed(&fx).is_empty());
+}
+
 /// A revert commit deletes inbox rows without any event, so the worker is
 /// asked to re-read the inbox. Staging or clearing a revert deletes nothing.
 #[test]

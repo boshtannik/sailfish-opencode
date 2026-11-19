@@ -288,6 +288,10 @@ Item {
         clip: true
         spacing: Theme.paddingSmall
         delegate: messageDelegate
+        // Prompts sent but not yet delivered sit after the live output: the
+        // answer still streaming is appended to the chat, so a pending prompt
+        // placed inside it would end up above text that is still arriving.
+        footer: pendingFooter
         // Follow new messages only while the user is at the bottom. If they
         // scrolled up to read history, the feed keeps growing below without
         // yanking the view. `stickBottom` is re-evaluated on every user scroll
@@ -576,6 +580,90 @@ Item {
                         appWindow.mockServerError("APIError429")
                         appWindow.mockServerError("UnknownError")
                         mockErrPanel.visible = false
+                    }
+                }
+            }
+        }
+    }
+
+    // Caption under a pending prompt: what will happen to it.
+    function pendingCaption(p) {
+        switch (p.state) {
+        case appWindow.kInboxStateSending:    return qsTr("Sending…")
+        case appWindow.kInboxStatePaused:     return qsTr("Paused · hold to send or cancel")
+        case appWindow.kInboxStateCancelling: return qsTr("Cancelling…")
+        case appWindow.kInboxStateFailed:     return qsTr("Not sent: %1").arg(p.error || "")
+        case appWindow.kInboxStatePending:
+        default:
+            return p.delivery === appWindow.kDeliveryQueue
+                   ? qsTr("Queue · when the agent finishes")
+                   : qsTr("Steer · at the agent's next step")
+        }
+    }
+
+    Component {
+        id: pendingFooter
+        Column {
+            width: chatList.width
+            topPadding: appWindow.pendingInbox.length > 0 ? Theme.paddingSmall : 0
+            spacing: Theme.paddingSmall
+            Repeater {
+                model: appWindow.pendingInbox
+                delegate: Item {
+                    id: pending
+                    readonly property var p: modelData
+                    readonly property bool failed: p.state === appWindow.kInboxStateFailed
+                    width: chatList.width
+                    height: pendingBubble.height
+
+                    Rectangle {
+                        id: pendingBubble
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.horizontalPageMargin
+                        width: chatList.width - 2 * Theme.horizontalPageMargin
+                        height: pendingCol.height + 2 * Theme.paddingSmall
+                        radius: Theme.paddingMedium
+                        // Dimmed user bubble: same place and shape as the line
+                        // it becomes on delivery, visibly not there yet.
+                        color: pending.failed ? Qt.rgba(0.85, 0.15, 0.15, 0.18)
+                                              : chatPage.dimColor(Theme.highlightColor, 0.80)
+                        opacity: pending.failed ? 1.0 : 0.55
+
+                        Column {
+                            id: pendingCol
+                            x: Theme.paddingMedium
+                            y: Theme.paddingSmall
+                            width: parent.width - 2 * Theme.paddingMedium
+                            spacing: Theme.paddingSmall / 2
+                            Label {
+                                width: parent.width
+                                visible: text !== ""
+                                text: pending.p.text
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                font.pixelSize: appWindow.fs(Theme.fontSizeMedium)
+                            }
+                            Repeater {
+                                model: pending.p.files
+                                Label {
+                                    width: pendingCol.width
+                                    text: appWindow.kAttachmentPrefix + modelData
+                                    truncationMode: TruncationMode.Fade
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+                                    color: Theme.secondaryColor
+                                }
+                            }
+                            Label {
+                                width: parent.width
+                                text: chatPage.pendingCaption(pending.p)
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+                                font.italic: true
+                                color: Theme.secondaryHighlightColor
+                            }
+                        }
                     }
                 }
             }

@@ -15,7 +15,10 @@ use opencode_client::api::{InboxUpdate, OpenCodeApi, PromptOptions};
 use opencode_client::bridge::app::OutgoingPrompt;
 use opencode_client::cmd::Cmd;
 use opencode_client::event::dispatcher::DispatcherState;
-use opencode_client::markers::{INBOX_STATE_FAILED, INBOX_STATE_PAUSED, INBOX_STATE_PENDING, STATUS_BUSY, STATUS_IDLE};
+use opencode_client::markers::{
+    INBOX_STATE_FAILED, INBOX_STATE_PAUSED, INBOX_STATE_PENDING, MSG_ID_OPEN, STATUS_BUSY, STATUS_IDLE, TAG_CLOSE,
+    USER_PREFIX,
+};
 use opencode_client::types::v2::form::FormInfo;
 use opencode_client::types::v2::integration::{Attempt, AttemptStatus};
 use opencode_client::types::v2::keys as v2keys;
@@ -274,6 +277,11 @@ impl Rig {
         self.send(v2keys::SESSION_INBOX_DELIVERED, serde_json::json!({ "sessionID": SES, "inboxID": id }));
     }
 
+    /// Whether a chat line holds `needle` (lines start with a timestamp).
+    fn has_line(&self, needle: &str) -> bool {
+        self.lines().iter().any(|l| l.contains(needle))
+    }
+
     fn has(&self, id: &str, state: &str) -> bool {
         self.inbox().contains(&(id.to_string(), state.to_string()))
     }
@@ -447,6 +455,10 @@ async fn a_stop_interrupts_the_shown_session() {
     .await;
 }
 
+fn user_line(text: &str, id: &str) -> String {
+    format!("{USER_PREFIX}{text}{MSG_ID_OPEN}{id}{TAG_CLOSE}")
+}
+
 fn items(list: &[(&str, &str, &str)]) -> Vec<InboxItem> {
     list.iter()
         .map(|(id, text, delivery)| {
@@ -456,6 +468,25 @@ fn items(list: &[(&str, &str, &str)]) -> Vec<InboxItem> {
             .unwrap()
         })
         .collect()
+}
+
+/// The safety-net read of the inbox can be newer than the events handled so
+/// far: it no longer lists a steer the server has just delivered, while the
+/// `delivered` event is still on its way. The steer must still reach the chat.
+#[tokio::test]
+async fn a_delivery_the_inbox_read_saw_first_still_reaches_the_chat() {
+    with_worker(|_| {}, |r| async move {
+        r.busy().await;
+        let id = r.prompt("fix it");
+        r.enqueued(&id, "fix it", "steer");
+        r.until("pending", |r| r.has(&id, INBOX_STATE_PENDING)).await;
+        let reads = r.reads_of_the_inbox();
+        r.until("the next inbox read", |r| r.reads_of_the_inbox() > reads).await;
+        r.delivered(&id);
+        r.until("the steer is in the chat", |r| r.has_line(&user_line("fix it", &id))).await;
+        assert!(r.inbox().is_empty());
+    })
+    .await;
 }
 
 /// The app in the background, where the inbox is read every ~30 s instead
@@ -490,6 +521,24 @@ async fn a_successful_run_shows_what_is_left_as_paused() {
         r.send(v2keys::EXECUTION_SUCCEEDED, serde_json::json!({ "sessionID": SES }));
         r.until("paused", |r| r.has("msg_q", INBOX_STATE_PAUSED)).await;
         assert_eq!(r.reads_of_the_inbox(), reads, "the event alone shows it");
+    })
+    .await;
+}
+
+/// A prompt sent while a revert is staged commits it. The read of the inbox
+/// after `revert.committed` can come after the prompt was delivered: it must
+/// not drop the prompt, whose `enqueued` and `delivered` are still on the way.
+#[tokio::test]
+async fn a_prompt_that_commits_a_revert_still_reaches_the_chat() {
+    with_worker(|_| {}, |r| async move {
+        let id = r.prompt("try again");
+        r.until("the prompt is sent", |r| r.has(&id, INBOX_STATE_PENDING)).await;
+        let reads = r.reads_of_the_inbox();
+        r.send(v2keys::REVERT_COMMITTED, serde_json::json!({ "sessionID": SES, "to": "msg_old" }));
+        r.until("the inbox is read after the revert", |r| r.reads_of_the_inbox() > reads).await;
+        r.enqueued(&id, "try again", "steer");
+        r.delivered(&id);
+        r.until("the prompt is in the chat", |r| r.has_line(&user_line("try again", &id))).await;
     })
     .await;
 }

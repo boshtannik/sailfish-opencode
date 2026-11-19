@@ -386,6 +386,6 @@ fn state_name(state: &EntryState) -> &'static str {
 }
 
 /// The last path component; a server-side name has none and stays as is.
-fn file_name(path: &str) -> &str {
+pub fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }

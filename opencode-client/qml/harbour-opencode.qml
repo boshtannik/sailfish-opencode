@@ -125,12 +125,9 @@ ApplicationWindow {
     readonly property string kTtsStopTag: "[[ttsstop]]"
     readonly property string kSttDoneTag: "[[sttdone]]"
     // Revert/fork plumbing (mirror of markers.rs): `kMsgIdOpen` closes the
-    // message-id marker appended to a user-history line `…[[m:<id>]]`;
-    // `kSetMsgIdTag` is a control line `[[msgid]]<id>` attaching the id of a
-    // just-sent user message to the last id-less user bubble; `kRevertedTag`
+    // message-id marker appended to a user line `…[[m:<id>]]`; `kRevertedTag`
     // is a control line `[[reverted]]<0|1>` carrying the session revert flag.
     readonly property string kMsgIdOpen: "[[m:"
-    readonly property string kSetMsgIdTag: "[[msgid]]"
     readonly property string kRevertedTag: "[[reverted]]"
     // Control line `[[clearfeed]]`: drop the whole visible transcript. The
     // worker emits it just before re-loading a session's history after the
@@ -154,6 +151,15 @@ ApplicationWindow {
     readonly property string kServerStatusConnecting: "connecting"
     readonly property string kServerStatusIdle: "idle"
     readonly property string kServerStatusBusy: "busy"
+    // Pending-inbox entry states (markers.rs INBOX_STATE_*).
+    readonly property string kInboxStateSending: "sending"
+    readonly property string kInboxStatePending: "pending"
+    readonly property string kInboxStatePaused: "paused"
+    readonly property string kInboxStateCancelling: "cancelling"
+    readonly property string kInboxStateFailed: "failed"
+    // Delivery modes (Session.Inbox.Delivery).
+    readonly property string kDeliverySteer: "steer"
+    readonly property string kDeliveryQueue: "queue"
     readonly property string kServerStatusError: "error"
     readonly property string kServerStatusRetryPrefix: "retry|"
     // Tool statuses (mirror of types/tool.rs STATUS_*).
@@ -401,6 +407,11 @@ ApplicationWindow {
     // The worker reconciles the list with the server, so it is the source of
     // truth: a form is shown while the server still waits for its answer.
     property var pendingForms: []
+    // Prompts of the shown session not yet in its history
+    // (`[{id, text, files, delivery, state, error}]`, display order). The
+    // worker reconciles it with the server; a prompt enters the chat only
+    // when the server delivers it.
+    property var pendingInbox: []
     // The id of the form shown right now (a new id = a new form arrived).
     property string currentFormId: ""
     property bool formOverlayVisible: false
@@ -908,10 +919,6 @@ ApplicationWindow {
                         var text = line.substring(app.kSttTag.length).replace(/^\s+/, "")
                         if (text !== "") {
                             if (app.inputMode === "voice" || app.sendImmediately) {
-                                // Bubble into acc: app.messages = acc comes after the loop,
-                                // otherwise the bubble added by send() would be overwritten.
-                                acc = acc.concat(app.kTsOpen + Date.now() + app.kTsClose
-                                                + app.kUserPrefix + text)
                                 bridge.send_prompt(text)
                             } else {
                                 app.dictated(text)
@@ -930,26 +937,6 @@ ApplicationWindow {
                         var ttsBody = ttsSep >= 0 ? ttsRest.substring(ttsSep + 1) : ""
                         if (ttsPath !== "")
                             app.playTts(ttsPath, ttsBody)
-                        continue
-                    }
-
-                    // Control line: the id of a just-sent user message
-                    // (`[[msgid]]<id>`). Attach it to the last user bubble that
-                    // still lacks an id, so revert/fork work on live messages
-                    // too (not only those restored from history).
-                    if (app.lineIs(bodyTmp, app.kSetMsgIdTag)) {
-                        var uid = bodyTmp.substring(app.kSetMsgIdTag.length).replace(/\s+$/, "")
-                        if (uid !== "") {
-                            for (var uk = acc.length - 1; uk >= 0; uk--) {
-                                var ub = app.stripTs(acc[uk])
-                                if (app.lineIs(ub, app.kUserPrefix)
-                                        && app.msgIdOf(acc[uk]) === "") {
-                                    acc[uk] = acc[uk] + app.kMsgIdOpen + uid + app.kTagClose
-                                    accMutated = true
-                                    break
-                                }
-                            }
-                        }
                         continue
                     }
 
@@ -1123,6 +1110,15 @@ ApplicationWindow {
                 console.log("saved permissions parse error: " + e)
             }
         }
+        bridge.gui_mark("inbox")
+        var ij = bridge.inbox_json()
+        if (app.pollChanged("inbox", ij)) {
+            try {
+                app.pendingInbox = JSON.parse(ij)
+            } catch (e) {
+                console.log("inbox parse error: " + e)
+            }
+        }
         bridge.gui_mark("forms")
         var fj = bridge.forms_json()
         if (fj !== "" && fj !== undefined) {
@@ -1284,13 +1280,8 @@ ApplicationWindow {
         // A new prompt clears the revert server-side (the reverted tail is
         // dropped on the next turn), so the banner goes away too.
         app.reverted = false
-        var shown = t
-        for (var i = 0; i < files.length; i++)
-            shown += (shown === "" ? "" : "\n") + app.kAttachmentPrefix + files[i].name
-        var acc = app.messages
-        acc = acc.concat(app.kTsOpen + Date.now() + app.kTsClose
-                        + app.kUserPrefix + shown)
-        app.messages = acc
+        // No bubble here: the prompt shows as pending (pendingInbox) and
+        // enters the chat when the server delivers it.
         if (files.length > 0)
             bridge.send_prompt_files(t, JSON.stringify(files.map(function(f) { return f.path })))
         else

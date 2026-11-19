@@ -13,6 +13,7 @@ use crate::state::session::SessionFsm;
 use crate::state::tool::ToolStore;
 use crate::types::session::SessionStatus;
 use crate::types::tool::ToolState;
+use crate::state::inbox::{file_name, EntryKind};
 use crate::types::v2::inbox::{InboxDeliveryChanged, InboxEnqueued, InboxRef};
 use crate::types::v2::EventEnvelope;
 use crate::types::v2::keys as k;
@@ -487,9 +488,28 @@ pub fn dispatch_v2(
             }
             Err(e) => from_data_error(env, &e),
         },
+        // The prompt joins the history here, at the point the server put it
+        // (between steps), so the chat line is added now and not on send.
         k::SESSION_INBOX_DELIVERED => match from_data::<InboxRef>(env) {
             Ok(d) => {
-                state.inbox.delivered(&d.session_id, &d.inbox_id);
+                if let Some(entry) = state.inbox.delivered(&d.session_id, &d.inbox_id) {
+                    match &entry.kind {
+                        EntryKind::User { text, files } => {
+                            let names: Vec<String> = files.iter().map(|f| file_name(f).to_string()).collect();
+                            let ts = if env.created > 0 { env.created } else { crate::i18n::now_ms() };
+                            let body = crate::markers::user_text_with_attachments(text, &names);
+                            if let Ok(mut q) = stream.pending.lock() {
+                                q.push(crate::markers::proto_user_line(ts, &entry.id, &body));
+                            }
+                        }
+                        // Server-made text enters the history, but the live
+                        // chat has no bubble for it (a reload shows it).
+                        EntryKind::Synthetic => note_unimplemented_v2("session.inbox.delivered (synthetic item)"),
+                        // Shown through their own events (compaction.*,
+                        // session.moved); the delivery adds nothing.
+                        EntryKind::Compaction | EntryKind::Move => {}
+                    }
+                }
                 true
             }
             Err(e) => from_data_error(env, &e),
