@@ -11,7 +11,7 @@ use std::time::Duration;
 use futures_util::Stream;
 use tokio::sync::{mpsc, Mutex};
 
-use opencode_client::api::{OpenCodeApi, PromptOptions};
+use opencode_client::api::{InboxUpdate, OpenCodeApi, PromptOptions};
 use opencode_client::bridge::app::OutgoingPrompt;
 use opencode_client::cmd::Cmd;
 use opencode_client::event::dispatcher::DispatcherState;
@@ -20,7 +20,7 @@ use opencode_client::types::v2::form::FormInfo;
 use opencode_client::types::v2::integration::{Attempt, AttemptStatus};
 use opencode_client::types::v2::keys as v2keys;
 use opencode_client::types::v2::permission::{PermissionReplyKind, PermissionRequest, SavedPermission};
-use opencode_client::types::v2::EventEnvelope;
+use opencode_client::types::v2::{Delivery, EventEnvelope, InboxItem};
 use opencode_client::worker::{run_stream, StreamEnd};
 
 const SES: &str = "ses1";
@@ -155,10 +155,22 @@ impl OpenCodeApi for Fake {
         let id = opts.id.clone();
         async move { if fail { Err("HTTP 500".to_string()) } else { Ok(id) } }
     }
-    fn abort(&self, session_id: &str) -> impl Future<Output = Result<bool, String>> + Send {
-        self.log(format!("abort:{session_id}"));
+    fn abort(&self, session_id: &str, resume: bool) -> impl Future<Output = Result<bool, String>> + Send {
+        self.log(format!("abort:{session_id}:{resume}"));
         let interrupted = self.server.lock().unwrap().interrupted;
         async move { Ok(interrupted) }
+    }
+    fn inbox(&self, session_id: &str) -> impl Future<Output = Result<Vec<InboxItem>, String>> + Send {
+        self.log(format!("inbox:{session_id}"));
+        async { Ok(Vec::new()) }
+    }
+    fn cancel_inbox(&self, session_id: &str, inbox_id: &str) -> impl Future<Output = Result<(), String>> + Send {
+        self.log(format!("cancel:{session_id}:{inbox_id}"));
+        async { Ok(()) }
+    }
+    fn update_inbox(&self, session_id: &str, inbox_id: &str, delivery: Delivery) -> impl Future<Output = Result<InboxUpdate, String>> + Send {
+        self.log(format!("update:{session_id}:{inbox_id}:{delivery:?}"));
+        async { Ok(InboxUpdate::Changed) }
     }
     fn answer_permission(&self, _s: &str, _p: &str, _r: &PermissionReplyKind, _m: Option<&str>) -> impl Future<Output = Result<bool, String>> + Send {
         async { Err(UNSCRIPTED.to_string()) }
@@ -360,7 +372,7 @@ async fn a_stop_interrupts_the_shown_session() {
     with_worker(|s| s.interrupted = true, |r| async move {
         r.busy().await;
         r.command(Cmd::Abort { id: SES.into() });
-        r.until("the stop is sent", |r| r.calls().iter().any(|c| c == "abort:ses1")).await;
+        r.until("the stop is sent", |r| r.calls().iter().any(|c| c == "abort:ses1:false")).await;
     })
     .await;
 }

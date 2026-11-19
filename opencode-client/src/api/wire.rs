@@ -2,10 +2,11 @@
 //! without any HTTP. `V2Adapter` does the IO and uses these; they are kept
 //! apart so they can be tested on their own.
 
-use super::api::PromptOptions;
+use super::api::{InboxUpdate, PromptOptions};
 use crate::types::v2::form::FormInfo;
 use crate::types::v2::keys as k;
 use crate::types::v2::permission::{PermissionRequest, SavedPermission};
+use crate::types::v2::InboxItem;
 
 /// Unwrap a `{data: T}` (or `{location, data}`) envelope into its `data`.
 /// v2 wraps every payload; a bare value is returned as-is so the helper
@@ -96,6 +97,50 @@ pub fn urlencode(s: &str) -> String {
         }
     }
     out
+}
+
+/// Parse `GET …/inbox` (`{data: [Inbox.Info]}`). An item of an unknown shape
+/// is logged and skipped, so one new item type cannot hide the others.
+pub fn parse_inbox_list(v: serde_json::Value) -> Result<Vec<InboxItem>, String> {
+    let data = unwrap_data(v);
+    let arr = data.as_array().ok_or_else(|| format!("inbox: not a list: {data}"))?;
+    Ok(arr
+        .iter()
+        .filter_map(|item| match serde_json::from_value::<InboxItem>(item.clone()) {
+            Ok(i) => Some(i),
+            Err(e) => {
+                log::warn!("inbox: item not understood, skipped ({e}): {item}");
+                None
+            }
+        })
+        .collect())
+}
+
+pub fn inbox_update_outcome(status: u16) -> Result<InboxUpdate, String> {
+    match status {
+        200..=299 => Ok(InboxUpdate::Changed),
+        409 => Ok(InboxUpdate::Conflict),
+        other => Err(format!("HTTP {other}")),
+    }
+}
+
+/// `…/api/session/{id}/inbox`, or one item of it with `inbox_id`. The ids
+/// are escaped, so one holding `/`, `?` or `#` stays a single path segment.
+pub fn inbox_url(base: &str, session_id: &str, inbox_id: Option<&str>) -> String {
+    let url = format!("{base}/api/session/{}/inbox", urlencode(session_id));
+    match inbox_id {
+        Some(id) => format!("{url}/{}", urlencode(id)),
+        None => url,
+    }
+}
+
+pub fn interrupt_url(base: &str, session_id: &str, resume: bool) -> String {
+    let url = format!("{base}/api/session/{}/interrupt", urlencode(session_id));
+    if resume {
+        format!("{url}?resume=true")
+    } else {
+        url
+    }
 }
 
 /// The `POST …/prompt` body: `{text, files?, agents?, id?, delivery?}`, all at

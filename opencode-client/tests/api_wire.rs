@@ -1,9 +1,64 @@
 //! The v2 wire format: request bodies and response payloads (api::wire).
 
 use opencode_client::api::wire::*;
-use opencode_client::api::PromptOptions;
+use opencode_client::api::{InboxUpdate, PromptOptions};
 use opencode_client::types::v2::Delivery;
 use serde_json::json;
+
+/// `GET …/inbox` → `{data: [Inbox.Info]}`; an item of a shape we do not
+/// know is skipped (and logged) instead of failing the whole list.
+#[test]
+fn inbox_list_parses_and_skips_broken_items() {
+    let v = json!({ "data": [
+        { "id": "msg_1", "sessionID": "ses1", "time": { "created": 1 },
+          "type": "user", "delivery": "queue", "payload": { "text": "later" } },
+        { "id": "msg_2", "type": "future" },
+        { "id": "msg_3", "sessionID": "ses1", "time": { "created": 2 },
+          "type": "compaction", "delivery": "steer", "payload": {} }
+    ]});
+    let list = parse_inbox_list(v).expect("the list is parsed");
+    let ids: Vec<&str> = list.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, vec!["msg_1", "msg_3"]);
+}
+
+#[test]
+fn inbox_list_without_data_is_an_error() {
+    assert!(parse_inbox_list(json!({ "oops": true })).is_err());
+    assert!(parse_inbox_list(json!("garbage")).is_err());
+}
+
+/// `PATCH …/inbox/:id` answers 409 when the item is gone or already has
+/// that delivery: an expected race, not a failure.
+#[test]
+fn inbox_update_maps_conflict_to_an_outcome() {
+    assert_eq!(inbox_update_outcome(204), Ok(InboxUpdate::Changed));
+    assert_eq!(inbox_update_outcome(409), Ok(InboxUpdate::Conflict));
+    assert!(inbox_update_outcome(404).is_err());
+    assert!(inbox_update_outcome(500).is_err());
+}
+
+#[test]
+fn inbox_url_names_the_list_or_one_item() {
+    assert_eq!(inbox_url("http://h", "ses1", None), "http://h/api/session/ses1/inbox");
+    assert_eq!(inbox_url("http://h", "ses1", Some("msg_1")), "http://h/api/session/ses1/inbox/msg_1");
+}
+
+/// The ids come from the server and from QML; an odd one must not reach
+/// another path or add a query.
+#[test]
+fn ids_in_urls_stay_one_path_segment() {
+    assert_eq!(
+        inbox_url("http://h", "a/../b", Some("x?y#z")),
+        "http://h/api/session/a%2F..%2Fb/inbox/x%3Fy%23z"
+    );
+    assert_eq!(interrupt_url("http://h", "a/b?c", true), "http://h/api/session/a%2Fb%3Fc/interrupt?resume=true");
+}
+
+#[test]
+fn interrupt_url_asks_to_resume_only_when_told() {
+    assert_eq!(interrupt_url("http://h", "ses1", false), "http://h/api/session/ses1/interrupt");
+    assert_eq!(interrupt_url("http://h", "ses1", true), "http://h/api/session/ses1/interrupt?resume=true");
+}
 
 /// Without options the body is exactly what the client always sent, so the
 /// server keeps choosing the id and the delivery (its default: steer).

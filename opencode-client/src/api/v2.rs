@@ -21,11 +21,11 @@ use reqwest::Client;
 
 use crate::types::v2::form::FormInfo;
 use crate::types::v2::permission::{PermissionReplyKind, PermissionRequest, SavedPermission};
-use crate::types::v2::EventEnvelope;
+use crate::types::v2::{Delivery, EventEnvelope, InboxItem};
 use crate::types::v2::keys as k;
 
-use super::api::{OpenCodeApi, PromptOptions};
-use super::wire::{self, active_credential_providers, fold_models_into_providers, parse_form_list, parse_permission_list, parse_saved_permission_list, prompt_body, urlencode};
+use super::api::{InboxUpdate, OpenCodeApi, PromptOptions};
+use super::wire::{self, active_credential_providers, fold_models_into_providers, inbox_update_outcome, inbox_url, interrupt_url, parse_form_list, parse_inbox_list, parse_permission_list, parse_saved_permission_list, prompt_body, urlencode};
 
 /// v2 protocol adapter. Cheap to clone (shared `reqwest` pool), so a
 /// background task can hold a copy.
@@ -607,10 +607,10 @@ impl OpenCodeApi for V2Adapter {
         }
     }
 
-    /// POST /api/session/{id}/interrupt → `{interrupted: bool}`.
-    fn abort(&self, session_id: &str) -> impl Future<Output = Result<bool, String>> + Send {
+    /// POST /api/session/{id}/interrupt[?resume=true] → `{interrupted: bool}`.
+    fn abort(&self, session_id: &str, resume: bool) -> impl Future<Output = Result<bool, String>> + Send {
         async move {
-            let url = format!("{}/api/session/{}/interrupt", self.base, session_id);
+            let url = interrupt_url(&self.base, session_id, resume);
             let resp = self
                 .authed(self.http.post(&url))
                 .send()
@@ -621,6 +621,58 @@ impl OpenCodeApi for V2Adapter {
             }
             let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
             Ok(v.get(k::INTERRUPTED).and_then(|b| b.as_bool()).unwrap_or(false))
+        }
+    }
+
+    /// GET /api/session/{id}/inbox → `{data: [Inbox.Info]}`.
+    fn inbox(&self, session_id: &str) -> impl Future<Output = Result<Vec<InboxItem>, String>> + Send {
+        async move {
+            let url = inbox_url(&self.base, session_id, None);
+            let resp = self
+                .authed(self.http.get(&url))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status()));
+            }
+            let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+            parse_inbox_list(v)
+        }
+    }
+
+    /// DELETE /api/session/{id}/inbox/{inboxID} → 204.
+    fn cancel_inbox(&self, session_id: &str, inbox_id: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async move {
+            let url = inbox_url(&self.base, session_id, Some(inbox_id));
+            let resp = self
+                .authed(self.http.delete(&url))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status()));
+            }
+            Ok(())
+        }
+    }
+
+    /// PATCH /api/session/{id}/inbox/{inboxID} `{delivery}` → 204 | 409.
+    fn update_inbox(
+        &self,
+        session_id: &str,
+        inbox_id: &str,
+        delivery: Delivery,
+    ) -> impl Future<Output = Result<InboxUpdate, String>> + Send {
+        async move {
+            let url = inbox_url(&self.base, session_id, Some(inbox_id));
+            let body = serde_json::json!({ k::DELIVERY: delivery });
+            let resp = self
+                .authed(self.http.patch(&url).json(&body))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            inbox_update_outcome(resp.status().as_u16())
         }
     }
 

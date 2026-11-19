@@ -16,7 +16,7 @@ pub mod session;
 
 pub use event::EventEnvelope;
 pub use form::{Choice, Condition, Field, FormInfo};
-pub use inbox::Delivery;
+pub use inbox::{Delivery, InboxItem, InboxKind};
 pub use integration::{Attempt, AttemptMode, AttemptStatus};
 pub use message::{
     AssistantFields, CompactionReason, CompactionStatus, Content, FileAttachment, FileSource, IdleOutcome,

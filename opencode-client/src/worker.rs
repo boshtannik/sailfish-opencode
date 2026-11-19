@@ -1002,7 +1002,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             if id.is_empty() {
                                 continue;
                             }
-                            match client.abort(id).await {
+                            match client.abort(id, false).await {
                                 Ok(_) => {
                                     log::info!("abort {id}");
                                     set_server_status(&status, &markers::ServerConnectionStatus::Idle);
