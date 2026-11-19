@@ -371,6 +371,13 @@ impl PendingInbox {
     }
 }
 
+/// Whether delivering a prompt starts a new turn rather than steering the
+/// running one. One execution can hold several turns: a queued prompt is
+/// promoted in the same drain loop, with no turn-end event between them.
+pub fn starts_turn(delivery: Delivery, turn_open: bool) -> bool {
+    delivery == Delivery::Queue || !turn_open
+}
+
 #[derive(Serialize)]
 struct QmlEntry<'a> {
     id: &'a str,

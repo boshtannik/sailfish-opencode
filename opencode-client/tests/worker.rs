@@ -222,6 +222,7 @@ struct Rig {
     commands: Arc<StdMutex<Vec<String>>>,
     status: Arc<StdMutex<String>>,
     inbox: Arc<StdMutex<String>>,
+    tools: Arc<StdMutex<String>>,
 }
 
 impl Rig {
@@ -260,6 +261,15 @@ impl Rig {
 
     fn lines(&self) -> Vec<String> {
         self.pending.lock().unwrap().clone()
+    }
+
+    /// The tool feed as QML gets it: the call ids.
+    fn tools(&self) -> Vec<String> {
+        let raw = self.tools.lock().unwrap().clone();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        v.as_array()
+            .map(|a| a.iter().map(|t| t["id"].as_str().unwrap_or("").to_string()).collect())
+            .unwrap_or_default()
     }
 
     fn reads_of_the_inbox(&self) -> usize {
@@ -350,6 +360,7 @@ where
         commands: Arc::new(StdMutex::new(Vec::new())),
         status: s(),
         inbox: s(),
+        tools: s(),
     };
     let worker = run_stream(
         fake,
@@ -366,7 +377,7 @@ where
         s(),
         s(),
         opencode_client::voice::VoiceState::with_status(s()),
-        s(),
+        rig.tools.clone(),
         s(),
         s(),
         s(),
@@ -584,6 +595,53 @@ async fn a_successful_run_shows_what_is_left_as_paused() {
         r.send(v2keys::EXECUTION_SUCCEEDED, serde_json::json!({ "sessionID": SES }));
         r.until("paused", |r| r.has("msg_q", INBOX_STATE_PAUSED)).await;
         assert_eq!(r.reads_of_the_inbox(), reads, "the event alone shows it");
+    })
+    .await;
+}
+
+fn tool_started(r: &Rig, call: &str) {
+    r.send(v2keys::TOOL_INPUT_STARTED, serde_json::json!({
+        "sessionID": SES, "assistantMessageID": "msg_a1", "id": call, "name": "bash" }));
+}
+
+/// A run the app did not start (a subagent's report, another client) is a
+/// turn already: a steer into it keeps its tools. A queued prompt then
+/// starts the next turn inside the same run: the first answer goes into the
+/// chat before it, and the tool feed starts again.
+#[tokio::test]
+async fn a_steer_keeps_the_turns_tools_and_a_queued_prompt_starts_the_next_turn() {
+    with_worker(|_| {}, |r| async move {
+        r.busy().await;
+        r.send(v2keys::STEP_STARTED, serde_json::json!({ "sessionID": SES, "assistantMessageID": "msg_a1" }));
+        tool_started(&r, "call_1");
+        r.until("the tool shows", |r| r.tools() == vec!["call_1".to_string()]).await;
+        let steer = r.prompt("fix it");
+        r.until("the steer is sent", |r| r.has(&steer, INBOX_STATE_PENDING)).await;
+        r.delivered(&steer);
+        r.until("the steer is in the chat", |r| r.has_line(&user_line("fix it", &steer))).await;
+        r.send(v2keys::TEXT_ENDED, serde_json::json!({
+            "sessionID": SES, "assistantMessageID": "msg_a1", "ordinal": 0, "text": "first answer" }));
+        // A clear empties the feed before the prompt's line is added.
+        assert_eq!(r.tools(), vec!["call_1".to_string()], "the steer kept the turn's tools");
+
+        let queued = r.prompt("then this");
+        r.until("the queued prompt is sent", |r| r.has(&queued, INBOX_STATE_PENDING)).await;
+        r.enqueued(&queued, "then this", "queue");
+        r.delivered(&queued);
+        r.until("the queued prompt is in the chat", |r| r.has_line(&user_line("then this", &queued))).await;
+        r.until("the tool feed starts again", |r| r.tools().is_empty()).await;
+        r.send(v2keys::STEP_STARTED, serde_json::json!({ "sessionID": SES, "assistantMessageID": "msg_a2" }));
+        r.send(v2keys::TEXT_ENDED, serde_json::json!({
+            "sessionID": SES, "assistantMessageID": "msg_a2", "ordinal": 0, "text": "second answer" }));
+        r.send(v2keys::EXECUTION_SUCCEEDED, serde_json::json!({ "sessionID": SES }));
+        r.until("the turn ends", |r| r.lines().iter().any(|l| l.contains("second answer"))).await;
+        let lines = r.lines();
+        let (a, q, b) = (
+            position(&lines, "first answer"),
+            position(&lines, &user_line("then this", &queued)),
+            position(&lines, "second answer"),
+        );
+        assert!(a < q && q < b, "answer {a}, queued prompt {q}, next answer {b}: {lines:?}");
     })
     .await;
 }

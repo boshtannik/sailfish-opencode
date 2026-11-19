@@ -19,7 +19,7 @@ use opencode_client::types::tool::ToolState;
 use opencode_client::bridge::app::OutgoingPrompt;
 use opencode_client::types::v2::keys as v2keys;
 use opencode_client::types::v2::Delivery;
-use opencode_client::state::turn::delivered_to;
+use opencode_client::state::turn::{delivered_to, TurnTracker};
 use opencode_client::types::v2::permission::PermissionReplyKind;
 use opencode_client::voice;
 
@@ -536,6 +536,13 @@ pub async fn run_stream<A: api::OpenCodeApi>(
     // Inbox events sent while we were disconnected are gone: re-read it.
     resync_inbox(&client, &dispatcher, &inbox, current_session.as_deref()).await;
 
+    // Whether the shown session's turn is running (a steer delivered now
+    // joins it). Starts from the server's state: after a reconnect the
+    // turn-end events in between were not seen.
+    let mut turns = TurnTracker::new(match current_session.as_deref() {
+        Some(sid) => session_running(&dispatcher, sid).await,
+        None => false,
+    });
     // The per-turn accumulators, lent to TurnState; built in two places.
     macro_rules! turn_state {
         () => {
@@ -578,8 +585,15 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             Some(id) => dispatcher.lock().await.inbox.peek_prompt(&id),
                             None => None,
                         };
-                        if delivered.is_some() {
+                        // Read before the event is handled: a run's start
+                        // also wakes paused prompts, which did not start it.
+                        let user_input_waiting = dispatcher.lock().await.inbox.holds_user_input();
+                        if let Some(delivery) = delivered {
+                            let new_turn = turns.delivered(delivery);
                             turn_state!().finish_turn(false, &client, &sessions, &dispatcher).await;
+                            if new_turn {
+                                clear_tools(&dispatcher, &tools).await;
+                            }
                         }
                         {
                             // The event hub (`dispatch`) owns what each server
@@ -682,6 +696,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                         let mut turn = turn_state!();
                         turn.on_v2_event(&env, &client).await;
                         turn.on_v2_idle(&env, &client, &sessions, &dispatcher).await;
+                        turns.observe(&env, current_session.as_deref(), user_input_waiting);
                     }
                     Some(Err(e)) => log::error!("sse error: {e}"),
                     None => {
@@ -697,6 +712,10 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                 // The shown session changed (opened, created, deleted): its
                 // inbox starts from the server's list.
                 if follow_inbox_session(&dispatcher, current_session.as_deref()).await {
+                    turns.reset(match current_session.as_deref() {
+                        Some(sid) => session_running(&dispatcher, sid).await,
+                        None => false,
+                    });
                     resync_inbox(&client, &dispatcher, &inbox, current_session.as_deref()).await;
                 }
 
@@ -1429,11 +1448,9 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                         }
                     }
                     if let Some(sid) = current_session.clone() {
-                        // New user turn — previous turn's tools disappear from the feed.
-                        {
-                            let mut st = dispatcher.lock().await;
-                            st.tools.clear();
-                        }
+                        // The tool feed is not cleared here: a prompt sent
+                        // mid-turn steers the running turn, whose tools stay.
+                        // It is cleared when a delivery starts a new turn.
                         // A new prompt drops the reverted tail server-side
                         // (SessionRevert.cleanup), so the "History reverted"
                         // banner no longer applies — clear it here so EVERY send
@@ -1445,8 +1462,11 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                         // The shown session changed in this tick (opened by a
                         // command before this send, or created for it): its
                         // inbox comes from the server, unless it is new.
-                        if follow_inbox_session(&dispatcher, Some(&sid)).await && !created_here {
-                            resync_inbox(&client, &dispatcher, &inbox, Some(&sid)).await;
+                        if follow_inbox_session(&dispatcher, Some(&sid)).await {
+                            turns.reset(session_running(&dispatcher, &sid).await);
+                            if !created_here {
+                                resync_inbox(&client, &dispatcher, &inbox, Some(&sid)).await;
+                            }
                         }
                         dispatcher.lock().await.inbox.sent(&prompt.id, &prompt.text, &prompt.files, Delivery::Steer);
                         publish_inbox(&dispatcher, &inbox).await;

@@ -36,7 +36,17 @@ fn st(id: &str, s: EntryState) -> (String, EntryState) {
     (id.to_string(), s)
 }
 
-// --- looking ahead ---------------------------------------------------
+// --- turn boundaries -------------------------------------------------
+
+/// A queued prompt is the next turn even inside one execution; a steer
+/// joins the turn running, unless that turn already ended.
+#[test]
+fn which_deliveries_start_a_turn() {
+    assert!(starts_turn(Delivery::Queue, true));
+    assert!(starts_turn(Delivery::Queue, false));
+    assert!(starts_turn(Delivery::Steer, false));
+    assert!(!starts_turn(Delivery::Steer, true));
+}
 
 #[test]
 fn a_prompt_can_be_looked_at_before_it_is_delivered() {
