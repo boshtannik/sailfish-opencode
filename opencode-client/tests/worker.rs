@@ -37,6 +37,8 @@ struct Server {
     calls: Vec<String>,
     /// `(session, text)` of every prompt.
     prompts: Vec<(String, String)>,
+    /// The `prompt.id` each prompt was sent with.
+    ids: Vec<Option<String>>,
     fail_prompts: bool,
     /// `interrupted` in the reply to a stop: was a run going?
     interrupted: bool,
@@ -140,15 +142,18 @@ impl OpenCodeApi for Fake {
         text: &str,
         _files: &[String],
         _agent: Option<String>,
-        _opts: &PromptOptions,
+        opts: &PromptOptions,
     ) -> impl Future<Output = Result<Option<String>, String>> + Send {
         self.log(format!("prompt:{session_id}"));
         let fail = {
             let mut s = self.server.lock().unwrap();
             s.prompts.push((session_id.to_string(), text.to_string()));
+            s.ids.push(opts.id.clone());
             s.fail_prompts
         };
-        async move { if fail { Err("HTTP 500".to_string()) } else { Ok(Some("msg_srv".to_string())) } }
+        // The server answers with the id it stored the message under.
+        let id = opts.id.clone();
+        async move { if fail { Err("HTTP 500".to_string()) } else { Ok(id) } }
     }
     fn abort(&self, session_id: &str) -> impl Future<Output = Result<bool, String>> + Send {
         self.log(format!("abort:{session_id}"));
@@ -214,8 +219,12 @@ impl Rig {
         self.events.send(env).expect("the worker listens");
     }
 
-    fn prompt(&self, text: &str) {
-        self.prompts.lock().unwrap().push(OutgoingPrompt::from_qml(text, "").unwrap());
+    /// Queue a prompt as QML would; its client-made id.
+    fn prompt(&self, text: &str) -> String {
+        let p = OutgoingPrompt::from_qml(text, "").unwrap();
+        let id = p.id.clone();
+        self.prompts.lock().unwrap().push(p);
+        id
     }
 
     fn command(&self, c: Cmd) {
@@ -320,6 +329,17 @@ async fn a_prompt_goes_to_the_shown_session() {
         r.prompt("hello");
         r.until("the prompt is sent", |r| !r.server.lock().unwrap().prompts.is_empty()).await;
         assert_eq!(r.server.lock().unwrap().prompts, vec![(SES.to_string(), "hello".to_string())]);
+    })
+    .await;
+}
+
+/// A prompt goes out under the id the client made for it.
+#[tokio::test]
+async fn a_prompt_goes_out_under_its_client_id() {
+    with_worker(|_| {}, |r| async move {
+        let id = r.prompt("hello");
+        r.until("the prompt is sent", |r| !r.server.lock().unwrap().ids.is_empty()).await;
+        assert_eq!(r.server.lock().unwrap().ids, vec![Some(id)]);
     })
     .await;
 }

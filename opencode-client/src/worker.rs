@@ -1366,7 +1366,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                         if let Ok(mut q) = worker_pending.lock() {
                             q.push(format!("{REVERTED_TAG}0"));
                         }
-                        match client.prompt_async(&sid, &prompt.text, &prompt.files, session_agents.get(&sid).cloned(), &api::PromptOptions::default()).await {
+                        match client.prompt_async(&sid, &prompt.text, &prompt.files, session_agents.get(&sid).cloned(), &api::PromptOptions { id: Some(prompt.id.clone()), delivery: None }).await {
                             // The session is gone on this server (deleted, or it
                             // belongs to a directory that no longer exists): start
                             // a fresh session and resend the prompt there, once.
@@ -1379,7 +1379,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     q.push(Cmd::New { title: None }.to_value().to_string());
                                 }
                                 if let Ok(mut q) = worker_prompts.lock() {
-                                    q.push(prompt.clone());
+                                    q.push(prompt.resend());
                                 }
                             }
                             Err(e) => {

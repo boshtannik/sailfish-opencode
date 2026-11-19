@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use crate::cmd::Cmd;
 use crate::i18n::{err_line, now_ms};
 use crate::settings::Settings;
+use crate::state::message_id::new_message_id;
 use crate::types::v2::permission::PermissionReplyKind;
 
 /// Diagnostic marker written by the QML main thread: which poll() phase is
@@ -15,9 +16,11 @@ pub struct GuiMark {
 }
 
 /// One prompt from QML to the worker: the text and the absolute paths of the
-/// files attached to it (sent to the server as `file://` uris).
-#[derive(Debug, Clone, Default, PartialEq)]
+/// files attached to it (sent to the server as `file://` uris), under the
+/// user-message id the client chose for it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct OutgoingPrompt {
+    pub id: String,
     pub text: String,
     pub files: Vec<String>,
 }
@@ -55,8 +58,14 @@ impl OutgoingPrompt {
         if text.is_empty() && files.is_empty() {
             None
         } else {
-            Some(Self { text, files })
+            Some(Self { id: new_message_id(), text, files })
         }
+    }
+
+    /// The same prompt under a fresh id, for sending it again as a new message
+    /// (e.g. into a new session).
+    pub fn resend(&self) -> Self {
+        Self { id: new_message_id(), ..self.clone() }
     }
 }
 
