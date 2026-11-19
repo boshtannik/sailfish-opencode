@@ -5,7 +5,7 @@ Item {
 
     Component.onCompleted: {
         console.log("[TEST] старт, посылаю промпт")
-        bridge.send_prompt("Ответь одним числом: 2+2=?")
+        bridge.send_prompt("Ответь одним числом: 2+2=?", "")
     }
 
     Timer {

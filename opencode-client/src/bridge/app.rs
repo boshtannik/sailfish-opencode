@@ -6,6 +6,7 @@ use crate::i18n::{err_line, now_ms};
 use crate::settings::Settings;
 use crate::state::message_id::new_message_id;
 use crate::types::v2::permission::PermissionReplyKind;
+use crate::types::v2::Delivery;
 
 /// Diagnostic marker written by the QML main thread: which poll() phase is
 /// running right now. `t` is `now_ms()` at the moment of the last write.
@@ -17,12 +18,14 @@ pub struct GuiMark {
 
 /// One prompt from QML to the worker: the text and the absolute paths of the
 /// files attached to it (sent to the server as `file://` uris), under the
-/// user-message id the client chose for it.
+/// user-message id the client chose for it, and when it should reach the
+/// agent (`None`: the server default).
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutgoingPrompt {
     pub id: String,
     pub text: String,
     pub files: Vec<String>,
+    pub delivery: Option<Delivery>,
 }
 
 impl OutgoingPrompt {
@@ -58,8 +61,26 @@ impl OutgoingPrompt {
         if text.is_empty() && files.is_empty() {
             None
         } else {
-            Some(Self { id: new_message_id(), text, files })
+            Some(Self { id: new_message_id(), text, files, delivery: None })
         }
+    }
+
+    /// Set the delivery QML chose by name (`steer` / `queue`; serde is the
+    /// single source of the names). Empty means the server default; an
+    /// unknown name is logged and falls back to it.
+    pub fn with_delivery(mut self, name: &str) -> Self {
+        self.delivery = if name.is_empty() {
+            None
+        } else {
+            match serde_json::from_value::<Delivery>(serde_json::Value::String(name.to_string())) {
+                Ok(d) => Some(d),
+                Err(_) => {
+                    log::warn!("send_prompt: unknown delivery {name:?}; leaving it to the server");
+                    None
+                }
+            }
+        };
+        self
     }
 
     /// The same prompt under a fresh id, for sending it again as a new message
@@ -172,11 +193,12 @@ pub struct AppBridge {
             .unwrap_or_default();
         QString::from(out)
     }),
-    /// QML: accept a prompt from the user.
-    send_prompt: qt_method!(fn send_prompt(&self, text: QString) {
+    /// QML: accept a prompt from the user. `delivery` is `steer`, `queue`
+    /// or empty (server default).
+    send_prompt: qt_method!(fn send_prompt(&self, text: QString, delivery: QString) {
         let t = text.to_string();
-        log::info!("QML send_prompt -> {t:?}");
-        if let Some(p) = OutgoingPrompt::from_qml(&t, "") {
+        log::info!("QML send_prompt -> {t:?} ({delivery})");
+        if let Some(p) = OutgoingPrompt::from_qml(&t, "").map(|p| p.with_delivery(&delivery.to_string())) {
             if let Ok(mut q) = self.outgoing_prompts.lock() {
                 q.push(p);
             }
@@ -184,11 +206,11 @@ pub struct AppBridge {
     }),
     /// QML: a prompt with attachments; `files_json` is a JSON array of
     /// absolute file paths. The text may be empty when files are attached.
-    send_prompt_files: qt_method!(fn send_prompt_files(&self, text: QString, files_json: QString) {
+    send_prompt_files: qt_method!(fn send_prompt_files(&self, text: QString, files_json: QString, delivery: QString) {
         let t = text.to_string();
         let f = files_json.to_string();
-        log::info!("QML send_prompt_files -> {t:?} files {f}");
-        if let Some(p) = OutgoingPrompt::from_qml(&t, &f) {
+        log::info!("QML send_prompt_files -> {t:?} files {f} ({delivery})");
+        if let Some(p) = OutgoingPrompt::from_qml(&t, &f).map(|p| p.with_delivery(&delivery.to_string())) {
             if let Ok(mut q) = self.outgoing_prompts.lock() {
                 q.push(p);
             }

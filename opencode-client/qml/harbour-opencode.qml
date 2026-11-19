@@ -919,7 +919,7 @@ ApplicationWindow {
                         var text = line.substring(app.kSttTag.length).replace(/^\s+/, "")
                         if (text !== "") {
                             if (app.inputMode === "voice" || app.sendImmediately) {
-                                bridge.send_prompt(text)
+                                bridge.send_prompt(text, "")
                             } else {
                                 app.dictated(text)
                             }
@@ -1283,9 +1283,9 @@ ApplicationWindow {
         // No bubble here: the prompt shows as pending (pendingInbox) and
         // enters the chat when the server delivers it.
         if (files.length > 0)
-            bridge.send_prompt_files(t, JSON.stringify(files.map(function(f) { return f.path })))
+            bridge.send_prompt_files(t, JSON.stringify(files.map(function(f) { return f.path })), "")
         else
-            bridge.send_prompt(t)
+            bridge.send_prompt(t, "")
         app.attachments = []
     }
 

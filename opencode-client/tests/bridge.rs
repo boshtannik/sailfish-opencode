@@ -31,6 +31,26 @@ fn each_prompt_gets_its_own_message_id() {
     assert_ne!(a.id, b.id);
 }
 
+/// QML names the delivery ("steer" / "queue"); an empty or unknown name
+/// leaves the choice to the server (steer).
+#[test]
+fn delivery_comes_from_its_qml_name() {
+    use opencode_client::types::v2::Delivery;
+    let p = OutgoingPrompt::from_qml("hi", "").unwrap();
+    assert_eq!(p.delivery, None);
+    assert_eq!(p.clone().with_delivery("queue").delivery, Some(Delivery::Queue));
+    assert_eq!(p.clone().with_delivery("steer").delivery, Some(Delivery::Steer));
+    assert_eq!(p.clone().with_delivery("").delivery, None);
+    assert_eq!(p.with_delivery("later").delivery, None);
+}
+
+#[test]
+fn resend_keeps_the_delivery() {
+    use opencode_client::types::v2::Delivery;
+    let p = OutgoingPrompt::from_qml("hi", "").unwrap().with_delivery("queue");
+    assert_eq!(p.resend().delivery, Some(Delivery::Queue));
+}
+
 /// A prompt resent into a fresh session keeps its content but not its id:
 /// the server would answer the old id with the old (other session's)
 /// record instead of admitting the prompt.

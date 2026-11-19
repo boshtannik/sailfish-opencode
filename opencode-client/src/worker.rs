@@ -1475,9 +1475,11 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 resync_inbox(&client, &dispatcher, &inbox, Some(&sid)).await;
                             }
                         }
-                        dispatcher.lock().await.inbox.sent(&prompt.id, &prompt.text, &prompt.files, Delivery::Steer);
+                        // Without a choice the server steers.
+                        let shown_delivery = prompt.delivery.unwrap_or(Delivery::Steer);
+                        dispatcher.lock().await.inbox.sent(&prompt.id, &prompt.text, &prompt.files, shown_delivery);
                         publish_inbox(&dispatcher, &inbox).await;
-                        let sent = client.prompt_async(&sid, &prompt.text, &prompt.files, session_agents.get(&sid).cloned(), &api::PromptOptions { id: Some(prompt.id.clone()), delivery: None }).await;
+                        let sent = client.prompt_async(&sid, &prompt.text, &prompt.files, session_agents.get(&sid).cloned(), &api::PromptOptions { id: Some(prompt.id.clone()), delivery: prompt.delivery }).await;
                         {
                             let mut st = dispatcher.lock().await;
                             match &sent {
