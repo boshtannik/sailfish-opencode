@@ -453,6 +453,8 @@ pub async fn run_stream<A: api::OpenCodeApi>(
     // that session's history so the summary replaces the old turns without
     // re-entering the chat.
     let mut compacted_session: Option<String> = None;
+    // Set by the dispatcher when the inbox may have changed silently.
+    let mut inbox_stale = false;
     // Compaction part.id already announced with a "Compacting…" notice, so a
     // repeat `message.part.updated` for the same compaction does not stack a
     // second bubble (the dispatcher fills/reads this; see `StreamState`).
@@ -544,6 +546,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 compacted: &mut compacted_session,
                                 compaction_seen: &mut compaction_seen,
                                 compacting: &*compacting,
+                                inbox_stale: &mut inbox_stale,
                             };
                             let mut st = dispatcher.lock().await;
                             let _ = event::dispatcher::dispatch_v2(&env, &mut st, &mut stream);

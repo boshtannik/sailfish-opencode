@@ -13,6 +13,7 @@ use crate::state::session::SessionFsm;
 use crate::state::tool::ToolStore;
 use crate::types::session::SessionStatus;
 use crate::types::tool::ToolState;
+use crate::types::v2::inbox::{InboxDeliveryChanged, InboxEnqueued, InboxRef};
 use crate::types::v2::EventEnvelope;
 use crate::types::v2::keys as k;
 
@@ -71,6 +72,9 @@ pub struct StreamState<'a> {
     /// (covers AUTO-compaction), cleared when the session is compacted or goes
     /// idle.
     pub compacting: &'a std::sync::Mutex<bool>,
+    /// Set when the server may have changed the inbox without telling us (a
+    /// revert commit deletes inbox rows silently): the caller re-reads it.
+    pub inbox_stale: &'a mut bool,
 }
 
 // ── v2 event dispatch (`GET /api/event`) ─────────────────────────────────
@@ -441,7 +445,7 @@ pub fn dispatch_v2(
         // The UI gets nothing from them yet (turn end is
         // `session.idle`/`session.status`, prompt admission is driven by our
         // own send path). Recognised so they are not reported as unknown.
-        k::SYNTHETIC | k::REVERT_STAGED | k::REVERT_CLEARED | k::REVERT_COMMITTED
+        k::SYNTHETIC | k::REVERT_STAGED | k::REVERT_CLEARED
         | k::SHELL_STARTED | k::SHELL_ENDED | k::MESSAGE_CONTENT_UPDATED
         | k::USAGE_RECORDED | k::USAGE_UPDATED => true,
         // ── turn lifecycle (2.x) ───────────────────────────────────
@@ -453,18 +457,63 @@ pub fn dispatch_v2(
         // error, …).
         k::EXECUTION_STARTED => {
             // The server started draining the turn: busy. This is also how a
-            // resumed retry stops looking like a retry.
+            // resumed retry stops looking like a retry. Pending input will be
+            // delivered again.
             if let Ok(d) = from_data::<v2::SessionIdleData>(env) {
                 set_turn_status(state, stream, &d.sessionID, SessionStatus::Busy);
+                if state.inbox.session() == Some(d.sessionID.as_str()) {
+                    state.inbox.resume_all();
+                }
             }
             true
         }
+        // A stopped or failed run leaves pending input parked with nothing
+        // scheduled to deliver it (`core/src/session/execution.ts`). So can a
+        // successful one: a steer-only resume never promotes queued prompts.
         k::EXECUTION_SUCCEEDED | k::EXECUTION_INTERRUPTED | k::EXECUTION_FAILED => {
             if let Ok(d) = from_data::<v2::SessionIdleData>(env) {
                 set_turn_status(state, stream, &d.sessionID, SessionStatus::Idle);
+                if state.inbox.session() == Some(d.sessionID.as_str()) {
+                    state.inbox.pause_all();
+                }
             }
             true
+        }
+        // ── session inbox ─────────────────────────────────────────────
+        k::SESSION_INBOX_ENQUEUED => match from_data::<InboxEnqueued>(env) {
+            Ok(d) => {
+                state.inbox.enqueued(&d.into_item(env.created));
+                true
+            }
+            Err(e) => from_data_error(env, &e),
         },
+        k::SESSION_INBOX_DELIVERED => match from_data::<InboxRef>(env) {
+            Ok(d) => {
+                state.inbox.delivered(&d.session_id, &d.inbox_id);
+                true
+            }
+            Err(e) => from_data_error(env, &e),
+        },
+        k::SESSION_INBOX_CANCELLED => match from_data::<InboxRef>(env) {
+            Ok(d) => {
+                state.inbox.cancelled(&d.session_id, &d.inbox_id);
+                true
+            }
+            Err(e) => from_data_error(env, &e),
+        },
+        k::SESSION_INBOX_DELIVERY_CHANGED => match from_data::<InboxDeliveryChanged>(env) {
+            Ok(d) => {
+                state.inbox.delivery_changed(&d.session_id, &d.inbox_id, d.delivery);
+                true
+            }
+            Err(e) => from_data_error(env, &e),
+        },
+        // A revert commit deletes inbox rows without inbox events. Clearing
+        // a staged revert deletes nothing (`projector.ts`, RevertEvent.Cleared).
+        k::REVERT_COMMITTED => {
+            *stream.inbox_stale = true;
+            true
+        }
         // ── catalog/config invalidation (2.x): re-read lazily ─────────
         k::PROJECT_UPDATED | k::INTEGRATION_UPDATED | k::PROVIDER_UPDATED | k::MODEL_UPDATED
         | k::AGENT_UPDATED | k::COMMAND_UPDATED | k::SKILL_UPDATED | k::WEBSEARCH_UPDATED
@@ -1248,6 +1297,8 @@ pub struct DispatcherState {
     pub tools: ToolStore,
     pub permissions: PermissionQueue,
     pub forms: FormQueue,
+    /// Pending input of the shown session.
+    pub inbox: crate::state::inbox::PendingInbox,
 }
 
 pub type SharedState = Arc<Mutex<DispatcherState>>;

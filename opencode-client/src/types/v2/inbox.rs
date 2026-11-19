@@ -70,6 +70,55 @@ pub struct SyntheticPayload {
     pub text: String,
 }
 
+/// `session.inbox.delivered` / `.cancelled` body.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct InboxRef {
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+    #[serde(rename = "inboxID")]
+    pub inbox_id: String,
+}
+
+/// `session.inbox.enqueued` body: the item without its id and time.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct InboxEnqueued {
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+    #[serde(rename = "inboxID")]
+    pub inbox_id: String,
+    pub item: InboxItemBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct InboxItemBody {
+    pub delivery: Delivery,
+    #[serde(flatten)]
+    pub kind: InboxKind,
+}
+
+impl InboxEnqueued {
+    /// The item as `GET …/inbox` would list it; `created` is the event time.
+    pub fn into_item(self, created: u64) -> InboxItem {
+        InboxItem {
+            id: self.inbox_id,
+            session_id: self.session_id,
+            time: InboxTime { created },
+            delivery: self.item.delivery,
+            kind: self.item.kind,
+        }
+    }
+}
+
+/// `session.inbox.delivery.changed` body.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct InboxDeliveryChanged {
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+    #[serde(rename = "inboxID")]
+    pub inbox_id: String,
+    pub delivery: Delivery,
+}
+
 /// A payload whose fields the client does not use.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct EmptyPayload {}

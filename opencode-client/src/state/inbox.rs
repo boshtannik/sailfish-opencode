@@ -72,6 +72,11 @@ impl PendingInbox {
         self.finished.clear();
     }
 
+    /// The session being tracked.
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+
     /// We sent a prompt under `id`.
     pub fn sent(&mut self, id: &str, text: &str, files: &[String], delivery: Delivery) {
         if self.is_finished(id) || self.find(id).is_some() {

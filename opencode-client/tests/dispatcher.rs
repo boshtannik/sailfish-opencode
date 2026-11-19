@@ -27,6 +27,7 @@ struct Fixture {
     compacted: Option<String>,
     compaction_seen: Option<String>,
     compacting: Mutex<bool>,
+    inbox_stale: bool,
 }
 
 impl Fixture {
@@ -45,6 +46,7 @@ impl Fixture {
             compacted: None,
             compaction_seen: None,
             compacting: Mutex::new(false),
+            inbox_stale: false,
         }
     }
 
@@ -66,6 +68,7 @@ impl Fixture {
             compacted: &mut self.compacted,
             compaction_seen: &mut self.compaction_seen,
             compacting: &self.compacting,
+            inbox_stale: &mut self.inbox_stale,
         }
     }
 }
@@ -762,4 +765,122 @@ fn reconcile_active_sessions_follows_the_server_map() {
     assert!(state.sessions.get("ses_retrying").unwrap().is_retry());
     assert!(!state.sessions.get("ses_stale").unwrap().is_busy());
     assert!(state.sessions.get("ses_new").unwrap().is_busy());
+}
+
+// ── session inbox ────────────────────────────────────────────────
+
+fn inbox_state() -> DispatcherState {
+    let mut state = DispatcherState::default();
+    state.inbox.open("ses1");
+    state
+}
+
+fn run(fx: &mut Fixture, state: &mut DispatcherState, kind: &str, data: serde_json::Value) -> bool {
+    let env = envelope(kind, data);
+    let mut stream = fx.stream(Some("ses1"));
+    dispatch_v2(&env, state, &mut stream)
+}
+
+fn enqueued_user(id: &str, delivery: &str) -> serde_json::Value {
+    serde_json::json!({
+        "sessionID": "ses1", "inboxID": id,
+        "item": { "type": "user", "payload": { "text": "hi" }, "delivery": delivery }
+    })
+}
+
+fn inbox_ids(state: &DispatcherState) -> Vec<(String, opencode_client::types::v2::Delivery)> {
+    state.inbox.user_entries().iter().map(|e| (e.id.clone(), e.delivery)).collect()
+}
+
+#[test]
+fn inbox_events_drive_the_pending_inbox() {
+    use opencode_client::types::v2::keys as k;
+    use opencode_client::types::v2::Delivery;
+    let mut fx = Fixture::new();
+    let mut state = inbox_state();
+    assert!(run(&mut fx, &mut state, k::SESSION_INBOX_ENQUEUED, enqueued_user("msg_1", "steer")));
+    assert_eq!(inbox_ids(&state), vec![("msg_1".to_string(), Delivery::Steer)]);
+    let changed = serde_json::json!({ "sessionID": "ses1", "inboxID": "msg_1", "delivery": "queue" });
+    assert!(run(&mut fx, &mut state, k::SESSION_INBOX_DELIVERY_CHANGED, changed));
+    assert_eq!(inbox_ids(&state), vec![("msg_1".to_string(), Delivery::Queue)]);
+    let r = serde_json::json!({ "sessionID": "ses1", "inboxID": "msg_1" });
+    assert!(run(&mut fx, &mut state, k::SESSION_INBOX_DELIVERED, r));
+    assert!(inbox_ids(&state).is_empty());
+}
+
+#[test]
+fn inbox_cancelled_removes_the_entry() {
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    let mut state = inbox_state();
+    run(&mut fx, &mut state, k::SESSION_INBOX_ENQUEUED, enqueued_user("msg_1", "steer"));
+    let r = serde_json::json!({ "sessionID": "ses1", "inboxID": "msg_1" });
+    assert!(run(&mut fx, &mut state, k::SESSION_INBOX_CANCELLED, r));
+    assert!(inbox_ids(&state).is_empty());
+}
+
+/// A malformed body is logged and changes nothing.
+#[test]
+fn malformed_inbox_events_change_nothing() {
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    let mut state = inbox_state();
+    let bad_item = serde_json::json!({ "sessionID": "ses1", "inboxID": "msg_1", "item": { "type": "future" } });
+    run(&mut fx, &mut state, k::SESSION_INBOX_ENQUEUED, bad_item);
+    run(&mut fx, &mut state, k::SESSION_INBOX_DELIVERED, serde_json::json!({ "inboxID": 5 }));
+    run(&mut fx, &mut state, k::SESSION_INBOX_DELIVERY_CHANGED,
+        serde_json::json!({ "sessionID": "ses1", "inboxID": "msg_1", "delivery": "later" }));
+    assert!(inbox_ids(&state).is_empty());
+}
+
+/// After a stop or a failed run nothing will deliver what is pending; a
+/// new run (a resume, or any wake) will.
+#[test]
+fn a_stop_or_a_failure_pauses_pending_input_until_the_next_run() {
+    use opencode_client::state::inbox::EntryState;
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    let mut state = inbox_state();
+    run(&mut fx, &mut state, k::SESSION_INBOX_ENQUEUED, enqueued_user("msg_1", "steer"));
+    let ses = |s: &str| serde_json::json!({ "sessionID": s });
+    let state_of = |st: &DispatcherState| st.inbox.user_entries()[0].state.clone();
+
+    run(&mut fx, &mut state, k::EXECUTION_INTERRUPTED, ses("ses2"));
+    assert_eq!(state_of(&state), EntryState::Pending, "another session's stop changes nothing");
+    run(&mut fx, &mut state, k::EXECUTION_INTERRUPTED, ses("ses1"));
+    assert_eq!(state_of(&state), EntryState::Paused);
+    run(&mut fx, &mut state, k::EXECUTION_STARTED, ses("ses1"));
+    assert_eq!(state_of(&state), EntryState::Pending);
+    run(&mut fx, &mut state, k::EXECUTION_FAILED, ses("ses1"));
+    assert_eq!(state_of(&state), EntryState::Paused);
+}
+
+/// A run can end with input still parked: a steer-only resume never
+/// promotes queued prompts. Nothing will deliver it, so it is paused.
+#[test]
+fn input_left_after_a_successful_run_is_paused() {
+    use opencode_client::state::inbox::EntryState;
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    let mut state = inbox_state();
+    run(&mut fx, &mut state, k::SESSION_INBOX_ENQUEUED, enqueued_user("msg_1", "queue"));
+    run(&mut fx, &mut state, k::EXECUTION_SUCCEEDED, serde_json::json!({ "sessionID": "ses1" }));
+    assert_eq!(state.inbox.user_entries()[0].state, EntryState::Paused);
+}
+
+/// A revert commit deletes inbox rows without any event, so the worker is
+/// asked to re-read the inbox. Staging or clearing a revert deletes nothing.
+#[test]
+fn a_revert_commit_asks_for_an_inbox_resync() {
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    let mut state = inbox_state();
+    run(&mut fx, &mut state, k::REVERT_COMMITTED, serde_json::json!({ "sessionID": "ses1" }));
+    assert!(fx.inbox_stale);
+    for kind in [k::REVERT_STAGED, k::REVERT_CLEARED] {
+        let mut fx = Fixture::new();
+        let mut state = inbox_state();
+        run(&mut fx, &mut state, kind, serde_json::json!({ "sessionID": "ses1" }));
+        assert!(!fx.inbox_stale, "{kind} has not touched the inbox");
+    }
 }
