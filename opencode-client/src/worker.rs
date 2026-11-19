@@ -19,6 +19,7 @@ use opencode_client::types::tool::ToolState;
 use opencode_client::bridge::app::OutgoingPrompt;
 use opencode_client::types::v2::keys as v2keys;
 use opencode_client::types::v2::Delivery;
+use opencode_client::state::turn::delivered_to;
 use opencode_client::types::v2::permission::PermissionReplyKind;
 use opencode_client::voice;
 
@@ -286,6 +287,23 @@ impl<'a> TurnState<'a> {
         if self.current_session != Some(d.sessionID.as_str()) {
             return;
         }
+        // The user aborted the turn: the partial answer in `parts` is not a
+        // completed reply — never auto-speak it (Jack's smoke: abort
+        // mid-generation spoke the fragment).
+        let aborted = env.kind.as_str() == k::EXECUTION_INTERRUPTED;
+        self.finish_turn(aborted, client, sessions, dispatcher).await;
+    }
+
+    /// Flush what the turn produced so far (answer, reasoning, auto-TTS) and
+    /// reset the accumulators. Runs at a turn's end, and before a delivered
+    /// prompt's line so the chat keeps answer → prompt → continuation order.
+    async fn finish_turn(
+        &mut self,
+        aborted: bool,
+        client: &impl api::OpenCodeApi,
+        sessions: &Arc<std::sync::Mutex<String>>,
+        dispatcher: &event::dispatcher::SharedState,
+    ) {
         let text: String = self
             .text_order
             .iter()
@@ -310,10 +328,6 @@ impl<'a> TurnState<'a> {
                 }
             }
             let tts_mode = self.voice.tts_mode.lock().map(|m| *m).unwrap_or_default();
-            // The user aborted the turn: the partial answer in `parts` is not
-            // a completed reply — never auto-speak it (Jack's smoke: abort
-            // mid-generation spoke the fragment).
-            let aborted = env.kind.as_str() == k::EXECUTION_INTERRUPTED;
             if tts_mode == voice::TtsMode::Auto && !aborted {
                 for pid in self.text_order.iter() {
                     if self.spoken_parts.contains(pid) || self.voice.dictating() {
@@ -522,6 +536,29 @@ pub async fn run_stream<A: api::OpenCodeApi>(
     // Inbox events sent while we were disconnected are gone: re-read it.
     resync_inbox(&client, &dispatcher, &inbox, current_session.as_deref()).await;
 
+    // The per-turn accumulators, lent to TurnState; built in two places.
+    macro_rules! turn_state {
+        () => {
+            TurnState {
+                parts: &mut parts,
+                text_order: &mut text_order,
+                text_live: &mut text_live,
+                spoken_parts: &mut spoken_parts,
+                assistant_messages: &assistant_messages,
+                compaction_messages: &compaction_messages,
+                reasonings: &mut reasonings,
+                reasoning_order: &mut reasoning_order,
+                reasoning_part_ids: &mut reasoning_part_ids,
+                live_reasoned_ids: &mut live_reasoned_ids,
+                last_reasoning_push: &mut last_reasoning_push,
+                last_answer_push: &mut last_answer_push,
+                current_session: current_session.as_deref(),
+                pending: &worker_pending,
+                voice: &voice,
+            }
+        };
+    }
+
     // Main loop: listen to SSE and poll the bridge for new prompts in parallel.
     loop {
         tokio::select! {
@@ -534,6 +571,16 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                 // agree?
                 match item {
                     Some(Ok(env)) => {
+                        // A delivered prompt closes the turn so far: its output
+                        // goes into the chat before the prompt's own line,
+                        // which the dispatcher adds below.
+                        let delivered = match delivered_to(&env, current_session.as_deref()) {
+                            Some(id) => dispatcher.lock().await.inbox.peek_prompt(&id),
+                            None => None,
+                        };
+                        if delivered.is_some() {
+                            turn_state!().finish_turn(false, &client, &sessions, &dispatcher).await;
+                        }
                         {
                             // The event hub (`dispatch`) owns what each server
                             // event does — including the turn status the
@@ -632,23 +679,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 log::info!("session {sid} compacted in background");
                             }
                         }
-                        let mut turn = TurnState {
-                            parts: &mut parts,
-                            text_order: &mut text_order,
-                            text_live: &mut text_live,
-                            spoken_parts: &mut spoken_parts,
-                            assistant_messages: &assistant_messages,
-                            compaction_messages: &compaction_messages,
-                            reasonings: &mut reasonings,
-                            reasoning_order: &mut reasoning_order,
-                            reasoning_part_ids: &mut reasoning_part_ids,
-                            live_reasoned_ids: &mut live_reasoned_ids,
-                            last_reasoning_push: &mut last_reasoning_push,
-                            last_answer_push: &mut last_answer_push,
-                            current_session: current_session.as_deref(),
-                            pending: &worker_pending,
-                            voice: &voice,
-                        };
+                        let mut turn = turn_state!();
                         turn.on_v2_event(&env, &client).await;
                         turn.on_v2_idle(&env, &client, &sessions, &dispatcher).await;
                     }

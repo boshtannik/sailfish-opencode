@@ -36,6 +36,19 @@ fn st(id: &str, s: EntryState) -> (String, EntryState) {
     (id.to_string(), s)
 }
 
+// --- looking ahead ---------------------------------------------------
+
+#[test]
+fn a_prompt_can_be_looked_at_before_it_is_delivered() {
+    let mut p = inbox();
+    p.enqueued(&user_item("msg_1", "a", "queue"));
+    p.enqueued(&compaction_item("msg_2"));
+    assert_eq!(p.peek_prompt("msg_1"), Some(Delivery::Queue));
+    assert_eq!(p.peek_prompt("msg_2"), None, "not a prompt");
+    assert_eq!(p.peek_prompt("msg_3"), None, "unknown");
+    assert_eq!(p.user_entries().len(), 1, "peeking changes nothing");
+}
+
 // --- QML view --------------------------------------------------------
 
 /// QML gets the prompts to show, in display order, with what it needs to

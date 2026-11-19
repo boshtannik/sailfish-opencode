@@ -269,6 +269,12 @@ impl PendingInbox {
         self.finish(id)
     }
 
+    /// The delivery of a pending prompt, without changing anything; `None`
+    /// for unknown ids and for items that are not prompts.
+    pub fn peek_prompt(&self, id: &str) -> Option<Delivery> {
+        self.find(id).filter(|e| matches!(e.kind, EntryKind::User { .. })).map(|e| e.delivery)
+    }
+
     /// Whether one of the user's prompts is on its way to the agent: sent,
     /// or pending. A run that starts with none of them was started by
     /// something else. Paused prompts wait for a wake, not for a run, and

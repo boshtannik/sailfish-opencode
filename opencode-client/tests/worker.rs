@@ -382,6 +382,10 @@ where
     assert!(matches!(ended, Ok(StreamEnd::Reconnect)), "the worker ends with the stream");
 }
 
+fn position(lines: &[String], needle: &str) -> usize {
+    lines.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("no line with {needle:?} in {lines:?}"))
+}
+
 #[tokio::test]
 async fn a_prompt_goes_to_the_shown_session() {
     with_worker(|_| {}, |r| async move {
@@ -464,6 +468,35 @@ async fn a_stop_interrupts_the_shown_session() {
         r.busy().await;
         r.command(Cmd::Abort { id: SES.into() });
         r.until("the stop is sent", |r| r.calls().iter().any(|c| c == "abort:ses1:false")).await;
+    })
+    .await;
+}
+
+/// A steer delivered mid-turn lands between the answer so far and the rest
+/// of it: the turn is flushed before the prompt's line is added.
+#[tokio::test]
+async fn a_steer_lands_between_the_answer_and_its_continuation() {
+    with_worker(|_| {}, |r| async move {
+        r.busy().await;
+        r.send(v2keys::STEP_STARTED, serde_json::json!({ "sessionID": SES, "assistantMessageID": "msg_a1" }));
+        r.send(v2keys::TEXT_ENDED, serde_json::json!({
+            "sessionID": SES, "assistantMessageID": "msg_a1", "ordinal": 0, "text": "first answer" }));
+        let id = r.prompt("fix it");
+        r.until("the prompt is sent", |r| !r.server.lock().unwrap().prompts.is_empty()).await;
+        r.send(v2keys::SESSION_INBOX_ENQUEUED, serde_json::json!({
+            "sessionID": SES, "inboxID": id,
+            "item": { "type": "user", "payload": { "text": "fix it" }, "delivery": "steer" } }));
+        r.send(v2keys::SESSION_INBOX_DELIVERED, serde_json::json!({ "sessionID": SES, "inboxID": id }));
+        r.send(v2keys::STEP_STARTED, serde_json::json!({ "sessionID": SES, "assistantMessageID": "msg_a2" }));
+        r.send(v2keys::TEXT_ENDED, serde_json::json!({
+            "sessionID": SES, "assistantMessageID": "msg_a2", "ordinal": 0, "text": "second answer" }));
+        r.send(v2keys::EXECUTION_SUCCEEDED, serde_json::json!({ "sessionID": SES }));
+        r.until("the turn ends", |r| r.lines().iter().any(|l| l.contains("second answer"))).await;
+        let lines = r.lines();
+        let prompt_line = format!("{USER_PREFIX}fix it{MSG_ID_OPEN}{id}{TAG_CLOSE}");
+        let (a, p, b) = (position(&lines, "first answer"), position(&lines, &prompt_line), position(&lines, "second answer"));
+        assert!(a < p && p < b, "answer {a}, prompt {p}, continuation {b}: {lines:?}");
+        assert!(r.inbox().is_empty(), "the delivered prompt left the footer");
     })
     .await;
 }
