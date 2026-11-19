@@ -9,7 +9,8 @@
 //! (readonly constants `kTsOpen`, `kTsClose`, `kThinkTag`, `kUserPrefix`,
 //! `kSvcOpen`, `kErrOpen`, `kTagClose`, `kErrTag`, `kSttTag`, `kTtsTag`,
 //! `kTtsStopTag`, `kSttDoneTag`, `kArgSep`, `kMsgIdOpen`, `kSetMsgIdTag`,
-//! `kRevertedTag`, `kToolTag`, `kPartIdOpen`, `kClearFeedTag`, plus helpers
+//! `kRevertedTag`, `kInboxState*`, `kToolTag`, `kPartIdOpen`, `kClearFeedTag`,
+//! plus helpers
 //! `stripTs`, `lineIs`, `partIdOf`, `stripPartId`, `liveIndexOf`). Keep both
 //! files in sync: only change a marker here and in the QML mirror.
 
@@ -113,6 +114,18 @@ pub const STATUS_BUSY: &str = "busy";
 pub const STATUS_ERROR: &str = "error";
 /// Prefix for retry state: `retry|<next_ms>|<attempt>|<message>`.
 pub const STATUS_RETRY_PREFIX: &str = "retry|";
+
+// ── Pending inbox (worker → QML `inbox_json`) ──────────────────────────────
+/// A prompt the client sent that the server has not confirmed yet.
+pub const INBOX_STATE_SENDING: &str = "sending";
+/// In the server's inbox, waiting for its delivery point.
+pub const INBOX_STATE_PENDING: &str = "pending";
+/// In the inbox with nothing running to deliver it (after a stop or a failure).
+pub const INBOX_STATE_PAUSED: &str = "paused";
+/// The user asked to cancel it; the server has not answered yet.
+pub const INBOX_STATE_CANCELLING: &str = "cancelling";
+/// The send failed; only the client knows the prompt.
+pub const INBOX_STATE_FAILED: &str = "failed";
 
 /// Strongly-typed connection lifecycle state of the background daemon / SSE stream.
 #[derive(Debug, Clone, PartialEq, Eq)]

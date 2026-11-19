@@ -138,6 +138,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let permission_error = bridge_pinned.borrow().permission_error_handle();
     let saved_permissions = bridge_pinned.borrow().saved_permissions_handle();
     let forms = bridge_pinned.borrow().forms_handle();
+    let inbox = bridge_pinned.borrow().inbox_handle();
     let settings = bridge_pinned.borrow().settings_handle();
     let console_login = bridge_pinned.borrow().console_login_handle();
     bridge_pinned
@@ -172,6 +173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let worker_permission_error = permission_error.clone();
     let worker_saved_permissions = saved_permissions.clone();
     let worker_forms = forms.clone();
+    let worker_inbox = inbox.clone();
     let worker_url_tx = url_tx.clone();
     let worker_dispatcher = dispatcher.clone();
     let worker_base = env_base.clone();
@@ -238,6 +240,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             worker_permission_error,
                             worker_saved_permissions,
                             worker_forms,
+                            worker_inbox,
                             worker_settings,
                             console_login,
                             worker_stop_rx,

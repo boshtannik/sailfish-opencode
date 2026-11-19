@@ -146,6 +146,9 @@ pub struct AppBridge {
     /// Pending forms from the model (JSON), written by the worker.
     #[allow(dead_code)]
     forms_shared: Arc<Mutex<String>>,
+    /// Pending input of the shown session (JSON), written by the worker.
+    #[allow(dead_code)]
+    inbox_shared: Arc<Mutex<String>>,
     /// JSON settings status (directory handling, etc.), written by the worker/backend.
     #[allow(dead_code)]
     settings_shared: Arc<Mutex<String>>,
@@ -429,6 +432,13 @@ pub struct AppBridge {
     /// server's own shape: `{id, sessionID, title, fields:[…]}`.
     forms_json: qt_method!(fn forms_json(&self) -> QString {
         let v = self.forms_shared.lock().map(|s| s.clone()).unwrap_or_default();
+        QString::from(v)
+    }),
+    /// QML: prompts of the shown session not yet in its history, as JSON
+    /// `[{id, text, files, delivery, state, error}]` in display order
+    /// (`PendingInbox::qml_json`).
+    inbox_json: qt_method!(fn inbox_json(&self) -> QString {
+        let v = self.inbox_shared.lock().map(|s| s.clone()).unwrap_or_default();
         QString::from(v)
     }),
 
@@ -739,6 +749,11 @@ impl AppBridge {
     /// Form queue handle for the worker.
     pub fn forms_handle(&self) -> Arc<Mutex<String>> {
         self.forms_shared.clone()
+    }
+
+    /// Pending inbox handle for the worker.
+    pub fn inbox_handle(&self) -> Arc<Mutex<String>> {
+        self.inbox_shared.clone()
     }
 
     /// Settings handle for the worker.

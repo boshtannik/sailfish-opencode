@@ -10,6 +10,9 @@
 
 use std::collections::VecDeque;
 
+use serde::Serialize;
+
+use crate::markers;
 use crate::types::v2::{Delivery, InboxItem, InboxKind};
 
 /// How many finished ids are remembered (a stale list is at most one poll
@@ -68,6 +71,13 @@ impl PendingInbox {
     /// Start tracking `session_id`, empty: its list comes from a resync.
     pub fn open(&mut self, session_id: &str) {
         self.session = Some(session_id.to_string());
+        self.entries.clear();
+        self.finished.clear();
+    }
+
+    /// Stop tracking: no session is shown.
+    pub fn close(&mut self) {
+        self.session = None;
         self.entries.clear();
         self.finished.clear();
     }
@@ -278,6 +288,29 @@ impl PendingInbox {
         v
     }
 
+    /// The prompts as QML draws them (`inbox_json`), in display order.
+    pub fn qml_json(&self) -> serde_json::Value {
+        let view: Vec<QmlEntry<'_>> = self
+            .user_entries()
+            .into_iter()
+            .filter_map(|e| match &e.kind {
+                EntryKind::User { text, files } => Some(QmlEntry {
+                    id: &e.id,
+                    text,
+                    files: files.iter().map(|f| file_name(f)).collect(),
+                    delivery: e.delivery,
+                    state: state_name(&e.state),
+                    error: match &e.state {
+                        EntryState::Failed { error } => Some(error),
+                        EntryState::Sending | EntryState::Pending | EntryState::Paused | EntryState::Cancelling { .. } => None,
+                    },
+                }),
+                EntryKind::Synthetic | EntryKind::Compaction | EntryKind::Move => None,
+            })
+            .collect();
+        serde_json::to_value(view).unwrap_or_default()
+    }
+
     fn admit(&mut self, item: &InboxItem) {
         if self.is_finished(&item.id) {
             return;
@@ -330,4 +363,29 @@ impl PendingInbox {
     fn find_mut(&mut self, id: &str) -> Option<&mut Entry> {
         self.entries.iter_mut().find(|e| e.id == id)
     }
+}
+
+#[derive(Serialize)]
+struct QmlEntry<'a> {
+    id: &'a str,
+    text: &'a str,
+    files: Vec<&'a str>,
+    delivery: Delivery,
+    state: &'static str,
+    error: Option<&'a String>,
+}
+
+fn state_name(state: &EntryState) -> &'static str {
+    match state {
+        EntryState::Sending => markers::INBOX_STATE_SENDING,
+        EntryState::Pending => markers::INBOX_STATE_PENDING,
+        EntryState::Paused => markers::INBOX_STATE_PAUSED,
+        EntryState::Cancelling { .. } => markers::INBOX_STATE_CANCELLING,
+        EntryState::Failed { .. } => markers::INBOX_STATE_FAILED,
+    }
+}
+
+/// The last path component; a server-side name has none and stays as is.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }

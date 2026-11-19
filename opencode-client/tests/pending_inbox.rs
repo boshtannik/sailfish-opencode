@@ -36,6 +36,83 @@ fn st(id: &str, s: EntryState) -> (String, EntryState) {
     (id.to_string(), s)
 }
 
+// --- QML view --------------------------------------------------------
+
+/// QML gets the prompts to show, in display order, with what it needs to
+/// draw and label each bubble; non-prompt items are left out. File paths
+/// are shown by name.
+#[test]
+fn qml_view_lists_prompts_in_display_order() {
+    use opencode_client::markers::{INBOX_STATE_FAILED, INBOX_STATE_PAUSED, INBOX_STATE_SENDING};
+    let mut p = inbox();
+    p.enqueued(&user_item("msg_1", "later", "queue"));
+    p.enqueued(&compaction_item("msg_2"));
+    p.sent("msg_3", "now", &["/home/u/a.png".into()], Delivery::Steer);
+    p.sent("msg_4", "broken", &[], Delivery::Steer);
+    p.send_failed("msg_4", "HTTP 500");
+    p.pause_all();
+    assert_eq!(
+        p.qml_json(),
+        json!([
+            { "id": "msg_3", "text": "now", "files": ["a.png"], "delivery": "steer",
+              "state": INBOX_STATE_SENDING, "error": null },
+            { "id": "msg_4", "text": "broken", "files": [], "delivery": "steer",
+              "state": INBOX_STATE_FAILED, "error": "HTTP 500" },
+            { "id": "msg_1", "text": "later", "files": [], "delivery": "queue",
+              "state": INBOX_STATE_PAUSED, "error": null }
+        ])
+    );
+}
+
+#[test]
+fn every_state_has_its_own_qml_name() {
+    use opencode_client::markers::*;
+    let mut p = inbox();
+    p.sent("msg_1", "a", &[], Delivery::Steer);
+    p.enqueued(&user_item("msg_2", "b", "steer"));
+    p.enqueued(&user_item("msg_3", "c", "steer"));
+    p.pause_all();
+    p.enqueued(&user_item("msg_4", "d", "steer"));
+    assert!(p.request_cancel("msg_4"));
+    p.sent("msg_5", "e", &[], Delivery::Steer);
+    p.send_failed("msg_5", "x");
+    p.enqueued(&user_item("msg_6", "f", "steer"));
+    p.resume_all();
+    p.enqueued(&user_item("msg_2", "b", "steer"));
+    let names: Vec<(String, String)> = p
+        .qml_json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["id"].as_str().unwrap().to_string(), e["state"].as_str().unwrap().to_string()))
+        .collect();
+    let want = |id: &str, state: &str| (id.to_string(), state.to_string());
+    assert_eq!(
+        names,
+        vec![
+            want("msg_1", INBOX_STATE_SENDING),
+            want("msg_2", INBOX_STATE_PENDING),
+            want("msg_3", INBOX_STATE_PENDING),
+            want("msg_4", INBOX_STATE_CANCELLING),
+            want("msg_5", INBOX_STATE_FAILED),
+            want("msg_6", INBOX_STATE_PENDING),
+        ]
+    );
+    p.pause_all();
+    assert!(p.qml_json().as_array().unwrap().iter().any(|e| e["state"] == INBOX_STATE_PAUSED));
+}
+
+#[test]
+fn closing_stops_tracking() {
+    let mut p = inbox();
+    p.enqueued(&user_item("msg_1", "a", "steer"));
+    p.close();
+    assert_eq!(p.session(), None);
+    assert!(p.user_entries().is_empty());
+    p.enqueued(&user_item("msg_2", "b", "steer"));
+    assert!(p.user_entries().is_empty());
+}
+
 // --- sending ---------------------------------------------------------
 
 #[test]

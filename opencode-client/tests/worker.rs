@@ -1,7 +1,7 @@
 //! The worker loop (`worker::run_stream`) driven end to end against a fake
 //! server: scripted SSE events in, recorded API calls and QML-bound output
-//! out. These cover what only the loop decides: the order of its calls and
-//! how a send or a stop moves the status.
+//! out. These cover what only the loop decides: the order of its calls, how
+//! a send or a stop moves the status, and the pending inbox it hands QML.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -15,7 +15,7 @@ use opencode_client::api::{InboxUpdate, OpenCodeApi, PromptOptions};
 use opencode_client::bridge::app::OutgoingPrompt;
 use opencode_client::cmd::Cmd;
 use opencode_client::event::dispatcher::DispatcherState;
-use opencode_client::markers::{STATUS_BUSY, STATUS_IDLE};
+use opencode_client::markers::{INBOX_STATE_FAILED, INBOX_STATE_PAUSED, INBOX_STATE_PENDING, STATUS_BUSY, STATUS_IDLE};
 use opencode_client::types::v2::form::FormInfo;
 use opencode_client::types::v2::integration::{Attempt, AttemptStatus};
 use opencode_client::types::v2::keys as v2keys;
@@ -42,6 +42,8 @@ struct Server {
     fail_prompts: bool,
     /// `interrupted` in the reply to a stop: was a run going?
     interrupted: bool,
+    /// What `GET …/inbox` lists.
+    inbox: Vec<InboxItem>,
 }
 
 #[derive(Clone)]
@@ -162,7 +164,8 @@ impl OpenCodeApi for Fake {
     }
     fn inbox(&self, session_id: &str) -> impl Future<Output = Result<Vec<InboxItem>, String>> + Send {
         self.log(format!("inbox:{session_id}"));
-        async { Ok(Vec::new()) }
+        let items = self.server.lock().unwrap().inbox.clone();
+        async move { Ok(items) }
     }
     fn cancel_inbox(&self, session_id: &str, inbox_id: &str) -> impl Future<Output = Result<(), String>> + Send {
         self.log(format!("cancel:{session_id}:{inbox_id}"));
@@ -215,6 +218,7 @@ struct Rig {
     prompts: Arc<StdMutex<Vec<OutgoingPrompt>>>,
     commands: Arc<StdMutex<Vec<String>>>,
     status: Arc<StdMutex<String>>,
+    inbox: Arc<StdMutex<String>>,
 }
 
 impl Rig {
@@ -255,6 +259,38 @@ impl Rig {
         self.pending.lock().unwrap().clone()
     }
 
+    fn reads_of_the_inbox(&self) -> usize {
+        self.calls().iter().filter(|c| *c == "inbox:ses1").count()
+    }
+
+    /// The server took a prompt in, as `session.inbox.enqueued` says.
+    fn enqueued(&self, id: &str, text: &str, delivery: &str) {
+        self.send(v2keys::SESSION_INBOX_ENQUEUED, serde_json::json!({
+            "sessionID": SES, "inboxID": id,
+            "item": { "type": "user", "payload": { "text": text }, "delivery": delivery } }));
+    }
+
+    fn delivered(&self, id: &str) {
+        self.send(v2keys::SESSION_INBOX_DELIVERED, serde_json::json!({ "sessionID": SES, "inboxID": id }));
+    }
+
+    fn has(&self, id: &str, state: &str) -> bool {
+        self.inbox().contains(&(id.to_string(), state.to_string()))
+    }
+
+    /// The pending prompts as QML gets them: `(id, state)`.
+    fn inbox(&self) -> Vec<(String, String)> {
+        let raw = self.inbox.lock().unwrap().clone();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|e| (e["id"].as_str().unwrap_or("").to_string(), e["state"].as_str().unwrap_or("").to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Poll until `cond` holds; the loop ticks every 200 ms, slower under
     /// emulation, so a fixed sleep would be flaky.
     async fn until(&self, what: &str, cond: impl Fn(&Rig) -> bool) {
@@ -265,9 +301,10 @@ impl Rig {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!(
-            "timed out waiting for: {what}\ncalls: {:?}\nstatus: {:?}\nlines: {:?}",
+            "timed out waiting for: {what}\ncalls: {:?}\nstatus: {:?}\ninbox: {:?}\nlines: {:?}",
             self.calls(),
             self.status(),
+            self.inbox(),
             self.lines()
         );
     }
@@ -304,6 +341,7 @@ where
         prompts: Arc::new(StdMutex::new(Vec::new())),
         commands: Arc::new(StdMutex::new(Vec::new())),
         status: s(),
+        inbox: s(),
     };
     let worker = run_stream(
         fake,
@@ -325,6 +363,7 @@ where
         s(),
         s(),
         s(),
+        rig.inbox.clone(),
         s(),
         opencode_client::auth::ConsoleLogin::default(),
     );
@@ -356,6 +395,37 @@ async fn a_prompt_goes_out_under_its_client_id() {
     .await;
 }
 
+/// Opening a session and sending in the same tick reads that session's
+/// inbox before the prompt goes out.
+#[tokio::test]
+async fn opening_and_sending_at_once_reads_the_new_inbox_first() {
+    with_worker(|_| {}, |r| async move {
+        {
+            let mut c = r.commands.lock().unwrap();
+            let mut p = r.prompts.lock().unwrap();
+            c.push(Cmd::Open { id: "ses2".into() }.to_value().to_string());
+            p.push(OutgoingPrompt::from_qml("hello", "").unwrap());
+        }
+        r.until("the prompt is sent", |r| r.calls().iter().any(|c| c == "prompt:ses2")).await;
+        let calls = r.calls();
+        let read = calls.iter().position(|c| c == "inbox:ses2");
+        let sent = calls.iter().position(|c| c == "prompt:ses2");
+        assert!(read.is_some() && read < sent, "{calls:?}");
+    })
+    .await;
+}
+
+/// A sent prompt shows as pending until the server takes it, and a failed
+/// one keeps its text, as "failed".
+#[tokio::test]
+async fn a_failed_send_is_kept_as_failed() {
+    with_worker(|s| s.fail_prompts = true, |r| async move {
+        let id = r.prompt("hello");
+        r.until("the send fails", |r| r.inbox().contains(&(id.clone(), INBOX_STATE_FAILED.to_string()))).await;
+    })
+    .await;
+}
+
 /// A failed send that started from idle must not leave the app busy.
 #[tokio::test]
 async fn a_failed_send_from_idle_returns_to_idle() {
@@ -373,6 +443,53 @@ async fn a_stop_interrupts_the_shown_session() {
         r.busy().await;
         r.command(Cmd::Abort { id: SES.into() });
         r.until("the stop is sent", |r| r.calls().iter().any(|c| c == "abort:ses1:false")).await;
+    })
+    .await;
+}
+
+fn items(list: &[(&str, &str, &str)]) -> Vec<InboxItem> {
+    list.iter()
+        .map(|(id, text, delivery)| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "sessionID": SES, "time": { "created": 1 },
+                "type": "user", "delivery": delivery, "payload": { "text": text } }))
+            .unwrap()
+        })
+        .collect()
+}
+
+/// The app in the background, where the inbox is read every ~30 s instead
+/// of every ~3 s, until dropped.
+struct InBackground;
+
+impl InBackground {
+    fn new() -> Self {
+        opencode_client::bridge::app::APP_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+        InBackground
+    }
+}
+
+impl Drop for InBackground {
+    fn drop(&mut self) {
+        opencode_client::bridge::app::APP_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A run that ends well leaves its queued prompts parked: they show as
+/// paused at once, not at the next read of the inbox. In the background no
+/// read comes within the test, so only the event can show it.
+#[tokio::test]
+async fn a_successful_run_shows_what_is_left_as_paused() {
+    with_worker(|_| {}, |r| async move {
+        let _slow_reads = InBackground::new();
+        r.busy().await;
+        r.server.lock().unwrap().inbox = items(&[("msg_q", "later", "queue")]);
+        r.enqueued("msg_q", "later", "queue");
+        r.until("pending", |r| r.has("msg_q", INBOX_STATE_PENDING)).await;
+        let reads = r.reads_of_the_inbox();
+        r.send(v2keys::EXECUTION_SUCCEEDED, serde_json::json!({ "sessionID": SES }));
+        r.until("paused", |r| r.has("msg_q", INBOX_STATE_PAUSED)).await;
+        assert_eq!(r.reads_of_the_inbox(), reads, "the event alone shows it");
     })
     .await;
 }

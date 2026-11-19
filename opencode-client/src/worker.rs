@@ -18,6 +18,7 @@ use opencode_client::types::keys;
 use opencode_client::types::tool::ToolState;
 use opencode_client::bridge::app::OutgoingPrompt;
 use opencode_client::types::v2::keys as v2keys;
+use opencode_client::types::v2::Delivery;
 use opencode_client::types::v2::permission::PermissionReplyKind;
 use opencode_client::voice;
 
@@ -53,6 +54,7 @@ pub async fn run_worker(
     permission_error: Arc<std::sync::Mutex<String>>,
     saved_permissions: Arc<std::sync::Mutex<String>>,
     forms: Arc<std::sync::Mutex<String>>,
+    inbox: Arc<std::sync::Mutex<String>>,
     settings: Arc<std::sync::Mutex<String>>,
     console_login: opencode_client::auth::ConsoleLogin,
     mut stop_rx: tokio::sync::watch::Receiver<bool>,
@@ -85,6 +87,7 @@ pub async fn run_worker(
                 permission_error.clone(),
                 saved_permissions.clone(),
                 forms.clone(),
+                inbox.clone(),
                 settings.clone(),
                 console_login.clone(),
             ) => {
@@ -122,6 +125,7 @@ async fn run_stream_adapter(
     permission_error: Arc<std::sync::Mutex<String>>,
     saved_permissions: Arc<std::sync::Mutex<String>>,
     forms: Arc<std::sync::Mutex<String>>,
+    inbox: Arc<std::sync::Mutex<String>>,
     settings: Arc<std::sync::Mutex<String>>,
     console_login: opencode_client::auth::ConsoleLogin,
 ) -> Result<StreamEnd, String> {
@@ -147,6 +151,7 @@ async fn run_stream_adapter(
         permission_error,
         saved_permissions,
         forms,
+        inbox,
         settings,
         console_login,
     )
@@ -376,6 +381,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
     permission_error: Arc<std::sync::Mutex<String>>,
     saved_permissions: Arc<std::sync::Mutex<String>>,
     forms: Arc<std::sync::Mutex<String>>,
+    inbox: Arc<std::sync::Mutex<String>>,
     settings: Arc<std::sync::Mutex<String>>,
     console_login: opencode_client::auth::ConsoleLogin,
 ) -> Result<StreamEnd, String> {
@@ -513,6 +519,8 @@ pub async fn run_stream<A: api::OpenCodeApi>(
     )
     .await;
     refresh_saved_permissions_json(&client, &saved_permissions).await;
+    // Inbox events sent while we were disconnected are gone: re-read it.
+    resync_inbox(&client, &dispatcher, &inbox, current_session.as_deref()).await;
 
     // Main loop: listen to SSE and poll the bridge for new prompts in parallel.
     loop {
@@ -550,6 +558,22 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             };
                             let mut st = dispatcher.lock().await;
                             let _ = event::dispatcher::dispatch_v2(&env, &mut st, &mut stream);
+                        }
+                        if inbox_stale {
+                            inbox_stale = false;
+                            read_inbox(&client, &dispatcher, &inbox, current_session.as_deref(), InboxRead::AfterRevert).await;
+                        } else if matches!(
+                            env.kind.as_str(),
+                            v2keys::SESSION_INBOX_ENQUEUED
+                                | v2keys::SESSION_INBOX_DELIVERED
+                                | v2keys::SESSION_INBOX_CANCELLED
+                                | v2keys::SESSION_INBOX_DELIVERY_CHANGED
+                                | v2keys::EXECUTION_STARTED
+                                | v2keys::EXECUTION_SUCCEEDED
+                                | v2keys::EXECUTION_INTERRUPTED
+                                | v2keys::EXECUTION_FAILED
+                        ) {
+                            publish_inbox(&dispatcher, &inbox).await;
                         }
                         // A form arrived (or was settled): hand the new queue
                         // to QML right away — waiting for the 1 s tick would
@@ -638,6 +662,12 @@ pub async fn run_stream<A: api::OpenCodeApi>(
             }
             _ = tick.tick() => {
                 ticks = ticks.wrapping_add(1);
+
+                // The shown session changed (opened, created, deleted): its
+                // inbox starts from the server's list.
+                if follow_inbox_session(&dispatcher, current_session.as_deref()).await {
+                    resync_inbox(&client, &dispatcher, &inbox, current_session.as_deref()).await;
+                }
 
                 // Commands from QML: new / open / rename / delete (JSON).
                 for raw in commands.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
@@ -1320,6 +1350,8 @@ pub async fn run_stream<A: api::OpenCodeApi>(
 
                 for prompt in worker_prompts.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
                     log::info!("QML prompt: {:?} ({} attachment(s))", prompt.text, prompt.files.len());
+                    // A session this send creates starts with an empty inbox.
+                    let created_here = current_session.is_none();
                     set_server_status(&status, &markers::ServerConnectionStatus::Busy);
                     // Create a session if there is none.
                     if current_session.is_none() {
@@ -1369,7 +1401,24 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                         if let Ok(mut q) = worker_pending.lock() {
                             q.push(format!("{REVERTED_TAG}0"));
                         }
-                        match client.prompt_async(&sid, &prompt.text, &prompt.files, session_agents.get(&sid).cloned(), &api::PromptOptions { id: Some(prompt.id.clone()), delivery: None }).await {
+                        // The shown session changed in this tick (opened by a
+                        // command before this send, or created for it): its
+                        // inbox comes from the server, unless it is new.
+                        if follow_inbox_session(&dispatcher, Some(&sid)).await && !created_here {
+                            resync_inbox(&client, &dispatcher, &inbox, Some(&sid)).await;
+                        }
+                        dispatcher.lock().await.inbox.sent(&prompt.id, &prompt.text, &prompt.files, Delivery::Steer);
+                        publish_inbox(&dispatcher, &inbox).await;
+                        let sent = client.prompt_async(&sid, &prompt.text, &prompt.files, session_agents.get(&sid).cloned(), &api::PromptOptions { id: Some(prompt.id.clone()), delivery: None }).await;
+                        {
+                            let mut st = dispatcher.lock().await;
+                            match &sent {
+                                Ok(_) => st.inbox.send_ok(&prompt.id),
+                                Err(e) => st.inbox.send_failed(&prompt.id, e),
+                            }
+                        }
+                        publish_inbox(&dispatcher, &inbox).await;
+                        match sent {
                             // The session is gone on this server (deleted, or it
                             // belongs to a directory that no longer exists): start
                             // a fresh session and resend the prompt there, once.
@@ -1438,6 +1487,8 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                         current_session.as_deref(),
                     )
                     .await;
+                    // And for the inbox (the SSE events are the fast path).
+                    refresh_inbox(&client, &dispatcher, &inbox, current_session.as_deref()).await;
                 }
 
                 // Every ~1 second — snapshot of tools and permission requests for QML.
@@ -2438,6 +2489,91 @@ async fn refresh_forms_json(
     if let Ok(mut g) = forms.lock() {
         *g = fj;
     }
+}
+
+/// Whether the server is running `session_id` (busy or retrying), as the
+/// dispatcher's per-session state knows it.
+async fn session_running(dispatcher: &event::dispatcher::SharedState, session_id: &str) -> bool {
+    dispatcher.lock().await.sessions.get(session_id).is_some_and(|s| s.is_busy())
+}
+
+/// Hand the shown session's pending input to QML.
+async fn publish_inbox(dispatcher: &event::dispatcher::SharedState, inbox: &Arc<std::sync::Mutex<String>>) {
+    let json = dispatcher.lock().await.inbox.qml_json().to_string();
+    if let Ok(mut g) = inbox.lock() {
+        *g = json;
+    }
+}
+
+/// Point the pending inbox at the shown session (empty until a resync).
+/// `true` if it changed.
+async fn follow_inbox_session(dispatcher: &event::dispatcher::SharedState, current_session: Option<&str>) -> bool {
+    let mut st = dispatcher.lock().await;
+    if st.inbox.session() == current_session {
+        return false;
+    }
+    match current_session {
+        Some(sid) => st.inbox.open(sid),
+        None => st.inbox.close(),
+    }
+    true
+}
+
+/// Replace the shown session's pending inbox with the server's list, after
+/// a reconnect or a session switch (see `PendingInbox::resync`), and hand it
+/// to QML.
+async fn resync_inbox(
+    client: &impl api::OpenCodeApi,
+    dispatcher: &event::dispatcher::SharedState,
+    inbox: &Arc<std::sync::Mutex<String>>,
+    current_session: Option<&str>,
+) {
+    read_inbox(client, dispatcher, inbox, current_session, InboxRead::Resync).await;
+}
+
+/// Merge the server's inbox list while the stream is live; see
+/// `PendingInbox::refresh`.
+async fn refresh_inbox(
+    client: &impl api::OpenCodeApi,
+    dispatcher: &event::dispatcher::SharedState,
+    inbox: &Arc<std::sync::Mutex<String>>,
+    current_session: Option<&str>,
+) {
+    read_inbox(client, dispatcher, inbox, current_session, InboxRead::Refresh).await;
+}
+
+/// How a `GET …/inbox` list is merged; see the `PendingInbox` method each
+/// one calls.
+#[derive(Clone, Copy)]
+enum InboxRead {
+    Resync,
+    Refresh,
+    AfterRevert,
+}
+
+async fn read_inbox(
+    client: &impl api::OpenCodeApi,
+    dispatcher: &event::dispatcher::SharedState,
+    inbox: &Arc<std::sync::Mutex<String>>,
+    current_session: Option<&str>,
+    how: InboxRead,
+) {
+    follow_inbox_session(dispatcher, current_session).await;
+    if let Some(sid) = current_session {
+        match client.inbox(sid).await {
+            Ok(items) => {
+                let running = session_running(dispatcher, sid).await;
+                let mut st = dispatcher.lock().await;
+                match how {
+                    InboxRead::Resync => st.inbox.resync(sid, &items, running),
+                    InboxRead::Refresh => st.inbox.refresh(sid, &items, running),
+                    InboxRead::AfterRevert => st.inbox.reverted(sid, &items, running),
+                }
+            }
+            Err(e) => log::warn!("inbox of {sid}: {e}"),
+        }
+    }
+    publish_inbox(dispatcher, inbox).await;
 }
 
 /// Reconcile the form queue with the server.
