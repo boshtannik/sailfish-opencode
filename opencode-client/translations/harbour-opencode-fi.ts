@@ -81,6 +81,82 @@
         <source>Marked files can&apos;t be read by this model and won&apos;t be sent</source>
         <translation>Merkittyjä tiedostoja tämä malli ei voi lukea, eikä niitä lähetetä</translation>
     </message>
+    <message>
+        <source>Sending…</source>
+        <translation>Lähetetään…</translation>
+    </message>
+    <message>
+        <source>Paused · hold to send or cancel</source>
+        <translation>Pysäytetty · pidä painettuna lähettääksesi tai peruaksesi</translation>
+    </message>
+    <message>
+        <source>Cancelling…</source>
+        <translation>Perutaan…</translation>
+    </message>
+    <message>
+        <source>Not sent: %1</source>
+        <translation>Ei lähetetty: %1</translation>
+    </message>
+    <message>
+        <source>Queue · when the agent finishes</source>
+        <translation>Jonoon · kun agentti on valmis</translation>
+    </message>
+    <message>
+        <source>Steer · at the agent&apos;s next step</source>
+        <translation>Ohjaa · agentin seuraavassa vaiheessa</translation>
+    </message>
+    <message>
+        <source>Steer · waiting while the server retries</source>
+        <translation>Ohjaa · odottaa, kun palvelin yrittää uudelleen</translation>
+    </message>
+    <message>
+        <source>Steer · waiting for your answer</source>
+        <translation>Ohjaa · odottaa vastaustasi</translation>
+    </message>
+    <message>
+        <source>Queue a follow-up…</source>
+        <translation>Lisää jonoon…</translation>
+    </message>
+    <message>
+        <source>Steer the agent…</source>
+        <translation>Ohjaa agenttia…</translation>
+    </message>
+    <message>
+        <source>Queue instead</source>
+        <translation>Jonoon sen sijaan</translation>
+    </message>
+    <message>
+        <source>Steer instead</source>
+        <translation>Ohjaa sen sijaan</translation>
+    </message>
+    <message>
+        <source>Stop the agent</source>
+        <translation>Pysäytä agentti</translation>
+    </message>
+    <message>
+        <source>Unsent steers: %1</source>
+        <translation>Lähettämättömiä ohjauksia: %1</translation>
+    </message>
+    <message>
+        <source>Send</source>
+        <translation>Lähetä</translation>
+    </message>
+    <message>
+        <source>Discard</source>
+        <translation>Hylkää</translation>
+    </message>
+    <message>
+        <source>Retry</source>
+        <translation>Yritä uudelleen</translation>
+    </message>
+    <message>
+        <source>Send now</source>
+        <translation>Lähetä nyt</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Peruuta</translation>
+    </message>
 </context>
 <context>
     <name>GlobalSettingsPage</name>
@@ -464,6 +540,38 @@ voice answers (Settings → Voice models).</source>
     <message>
         <source>Message buttons and the input bar (mic, attach, send)</source>
         <translation>Viestien painikkeet ja syöttöpalkki (mikrofoni, liite, lähetys)</translation>
+    </message>
+    <message>
+        <source>While the agent works</source>
+        <translation>Kun agentti työskentelee</translation>
+    </message>
+    <message>
+        <source>Keep the input open</source>
+        <translation>Pidä syöte avoinna</translation>
+    </message>
+    <message>
+        <source>Write and send messages while the agent is working. When this is off, the input is locked until it finishes.</source>
+        <translation>Kirjoita ja lähetä viestejä agentin työskennellessä. Kun tämä on pois päältä, syöte on lukittu, kunnes agentti on valmis.</translation>
+    </message>
+    <message>
+        <source>Delivery</source>
+        <translation>Toimitus</translation>
+    </message>
+    <message>
+        <source>Your message waits until the agent has finished, then goes out as a new prompt. Hold the send button to steer with a single message instead.</source>
+        <translation>Viestisi odottaa, kunnes agentti on valmis, ja lähtee sitten uutena kehotteena. Pidä lähetyspainiketta pohjassa ohjataksesi yksittäisellä viestillä.</translation>
+    </message>
+    <message>
+        <source>The agent reads your message after its current step and can change course. Hold the send button to queue a single message instead.</source>
+        <translation>Agentti lukee viestisi nykyisen vaiheensa jälkeen ja voi muuttaa suuntaa. Pidä lähetyspainiketta pohjassa laittaaksesi yksittäisen viestin jonoon.</translation>
+    </message>
+    <message>
+        <source>Steer</source>
+        <translation>Ohjaa</translation>
+    </message>
+    <message>
+        <source>Queue</source>
+        <translation>Jonoon</translation>
     </message>
 </context>
 <context>

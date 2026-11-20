@@ -81,6 +81,82 @@
         <source>Marked files can&apos;t be read by this model and won&apos;t be sent</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>Sending…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Paused · hold to send or cancel</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Cancelling…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Not sent: %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Queue · when the agent finishes</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Steer · at the agent&apos;s next step</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Steer · waiting while the server retries</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Steer · waiting for your answer</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Queue a follow-up…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Steer the agent…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Queue instead</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Steer instead</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Stop the agent</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Unsent steers: %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Send</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Discard</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Retry</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Send now</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>GlobalSettingsPage</name>
@@ -462,6 +538,38 @@ voice answers (Settings → Voice models).</source>
     </message>
     <message>
         <source>Message buttons and the input bar (mic, attach, send)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>While the agent works</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Keep the input open</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Write and send messages while the agent is working. When this is off, the input is locked until it finishes.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delivery</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Your message waits until the agent has finished, then goes out as a new prompt. Hold the send button to steer with a single message instead.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The agent reads your message after its current step and can change course. Hold the send button to queue a single message instead.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Steer</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Queue</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
