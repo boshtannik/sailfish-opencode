@@ -606,8 +606,30 @@ Item {
         }
     }
 
+    // A steer reaches the agent only at a step boundary: a server retry, or
+    // a permission or form request of this session waiting for the user,
+    // holds the step, so the caption says what it waits for.
+    readonly property bool waitingForAnswer: {
+        var cid = appWindow.currentSessionId
+        var perm = appWindow.currentPermission
+        if (perm && perm.sessionID === cid)
+            return true
+        var forms = appWindow.pendingForms || []
+        for (var i = 0; i < forms.length; i++) {
+            if (forms[i].sessionID === cid)
+                return true
+        }
+        return false
+    }
+
     // Caption under a pending prompt: what will happen to it.
     function pendingCaption(p) {
+        if (p.state === appWindow.kInboxStatePending && p.delivery === appWindow.kDeliverySteer) {
+            if (chatPage.retryInfo !== null)
+                return qsTr("Steer · waiting while the server retries")
+            if (chatPage.waitingForAnswer)
+                return qsTr("Steer · waiting for your answer")
+        }
         switch (p.state) {
         case appWindow.kInboxStateSending:    return qsTr("Sending…")
         case appWindow.kInboxStatePaused:     return qsTr("Paused · hold to send or cancel")
