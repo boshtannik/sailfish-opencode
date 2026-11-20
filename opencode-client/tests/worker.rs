@@ -16,8 +16,8 @@ use opencode_client::bridge::app::OutgoingPrompt;
 use opencode_client::cmd::Cmd;
 use opencode_client::event::dispatcher::DispatcherState;
 use opencode_client::markers::{
-    INBOX_STATE_FAILED, INBOX_STATE_PAUSED, INBOX_STATE_PENDING, MSG_ID_OPEN, STATUS_BUSY, STATUS_IDLE, TAG_CLOSE,
-    USER_PREFIX,
+    INBOX_STATE_FAILED, INBOX_STATE_PAUSED, INBOX_STATE_PENDING, MSG_ID_OPEN, STATUS_BUSY, STATUS_IDLE,
+    STATUS_RETRY_PREFIX, TAG_CLOSE, USER_PREFIX,
 };
 use opencode_client::types::v2::form::FormInfo;
 use opencode_client::types::v2::integration::{Attempt, AttemptStatus};
@@ -434,6 +434,19 @@ async fn a_failed_send_is_kept_as_failed() {
     .await;
 }
 
+/// A failed steer while a run goes on: the run is still busy (stop stays
+/// offered), and the bubble says the send failed.
+#[tokio::test]
+async fn a_failed_steer_keeps_the_run_busy() {
+    with_worker(|s| s.fail_prompts = true, |r| async move {
+        r.busy().await;
+        let id = r.prompt("fix it");
+        r.until("the send fails", |r| r.inbox().contains(&(id.clone(), INBOX_STATE_FAILED.to_string()))).await;
+        assert_eq!(r.status(), STATUS_BUSY);
+    })
+    .await;
+}
+
 /// A failed send that started from idle must not leave the app busy.
 #[tokio::test]
 async fn a_failed_send_from_idle_returns_to_idle() {
@@ -485,6 +498,23 @@ async fn a_delivery_the_inbox_read_saw_first_still_reaches_the_chat() {
         r.delivered(&id);
         r.until("the steer is in the chat", |r| r.has_line(&user_line("fix it", &id))).await;
         assert!(r.inbox().is_empty());
+    })
+    .await;
+}
+
+/// A send while the server waits to retry the model leaves the retry
+/// status, and with it the countdown, in place.
+#[tokio::test]
+async fn a_send_during_a_server_retry_keeps_the_retry_status() {
+    with_worker(|_| {}, |r| async move {
+        r.busy().await;
+        r.send(v2keys::STATUS, serde_json::json!({
+            "sessionID": SES,
+            "status": { "type": "retry", "attempt": 2, "message": "quota", "next": 1_700_000_000_000u64 } }));
+        r.until("retrying", |r| r.status().starts_with(STATUS_RETRY_PREFIX)).await;
+        let id = r.prompt("fix it");
+        r.until("the prompt is sent", |r| r.has(&id, INBOX_STATE_PENDING)).await;
+        assert!(r.status().starts_with(STATUS_RETRY_PREFIX), "status: {}", r.status());
     })
     .await;
 }

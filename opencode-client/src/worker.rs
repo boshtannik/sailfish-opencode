@@ -1350,9 +1350,19 @@ pub async fn run_stream<A: api::OpenCodeApi>(
 
                 for prompt in worker_prompts.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
                     log::info!("QML prompt: {:?} ({} attachment(s))", prompt.text, prompt.files.len());
+                    // A send can land mid-turn: remember whether a run was
+                    // already going, so a failed send does not end it on screen.
+                    let was_running = match current_session.as_deref() {
+                        Some(sid) => session_running(&dispatcher, sid).await,
+                        None => false,
+                    };
                     // A session this send creates starts with an empty inbox.
                     let created_here = current_session.is_none();
-                    set_server_status(&status, &markers::ServerConnectionStatus::Busy);
+                    // A run that is going owns the status, which may be a
+                    // server retry with its countdown.
+                    if !was_running {
+                        set_server_status(&status, &markers::ServerConnectionStatus::Busy);
+                    }
                     // Create a session if there is none.
                     if current_session.is_none() {
                         match client.create_session(None).await {
@@ -1444,7 +1454,11 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 if let Ok(mut q) = worker_pending.lock() {
                                     q.push(svc_line(now_ms(), i18n::K_PROMPT_ERROR, &[emsg]));
                                 }
-                                set_server_status(&status, &markers::ServerConnectionStatus::Idle);
+                                // Only this send failed: a run that was going
+                                // goes on, and its events own the status.
+                                if !was_running {
+                                    set_server_status(&status, &markers::ServerConnectionStatus::Idle);
+                                }
                             }
                             // The chat line, with its id, is added when the
                             // server delivers the prompt (session.inbox.delivered).
