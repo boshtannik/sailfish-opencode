@@ -624,6 +624,11 @@ Item {
     Component {
         id: pendingFooter
         Column {
+            id: pendingColumn
+            // The id of the bubble whose menu is open. It lives here, not in
+            // the delegate: every inbox change hands the Repeater a new
+            // array, which rebuilds the delegates and would close the menu.
+            property string menuFor: ""
             width: chatList.width
             topPadding: appWindow.pendingInbox.length > 0 ? Theme.paddingSmall : 0
             spacing: Theme.paddingSmall
@@ -633,8 +638,23 @@ Item {
                     id: pending
                     readonly property var p: modelData
                     readonly property bool failed: p.state === appWindow.kInboxStateFailed
+                    readonly property bool paused: p.state === appWindow.kInboxStatePaused
+                    // Pending or paused prompts can be changed or cancelled
+                    // (long-press); a failed one shows Retry / Edit at once.
+                    readonly property bool actionable: paused || p.state === appWindow.kInboxStatePending
+                    readonly property bool menuOpen: actionable && pendingColumn.menuFor === p.id
+                    function setMenu(open) { pendingColumn.menuFor = open ? p.id : "" }
                     width: chatList.width
                     height: pendingBubble.height
+
+                    MouseArea {
+                        anchors.fill: pendingBubble
+                        enabled: pending.actionable
+                        onPressAndHold: {
+                            appWindow.pttHaptic()
+                            pending.setMenu(!pending.menuOpen)
+                        }
+                    }
 
                     Rectangle {
                         id: pendingBubble
@@ -643,11 +663,17 @@ Item {
                         width: chatList.width - 2 * Theme.horizontalPageMargin
                         height: pendingCol.height + 2 * Theme.paddingSmall
                         radius: Theme.paddingMedium
+                        color: "transparent"
                         // Dimmed user bubble: same place and shape as the line
-                        // it becomes on delivery, visibly not there yet.
-                        color: pending.failed ? Qt.rgba(0.85, 0.15, 0.15, 0.18)
-                                              : chatPage.dimColor(Theme.highlightColor, 0.80)
-                        opacity: pending.failed ? 1.0 : 0.55
+                        // it becomes on delivery, visibly not there yet. Only
+                        // the background is dimmed, so the buttons stay legible.
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            color: pending.failed ? Qt.rgba(0.85, 0.15, 0.15, 0.18)
+                                                  : chatPage.dimColor(Theme.highlightColor, 0.80)
+                            opacity: pending.failed ? 1.0 : 0.55
+                        }
 
                         Column {
                             id: pendingCol
@@ -682,6 +708,53 @@ Item {
                                 font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
                                 font.italic: true
                                 color: Theme.secondaryHighlightColor
+                            }
+                            Flow {
+                                width: parent.width
+                                visible: pending.failed || pending.menuOpen
+                                spacing: Theme.paddingSmall
+                                Button {
+                                    visible: pending.failed
+                                    height: Theme.itemSizeExtraSmall
+                                    text: qsTr("Retry")
+                                    onClicked: appWindow.retryPending(pending.p.id)
+                                }
+                                Button {
+                                    visible: pending.failed
+                                    height: Theme.itemSizeExtraSmall
+                                    text: qsTr("Edit")
+                                    onClicked: appWindow.editPending(pending.p.id)
+                                }
+                                Button {
+                                    visible: pending.menuOpen && pending.paused
+                                    height: Theme.itemSizeExtraSmall
+                                    text: qsTr("Send now")
+                                    onClicked: {
+                                        pending.setMenu(false)
+                                        appWindow.sendPendingNow(pending.p)
+                                    }
+                                }
+                                Button {
+                                    visible: pending.menuOpen && !pending.paused
+                                    height: Theme.itemSizeExtraSmall
+                                    text: pending.p.delivery === appWindow.kDeliveryQueue
+                                          ? qsTr("Steer instead") : qsTr("Queue instead")
+                                    onClicked: {
+                                        pending.setMenu(false)
+                                        appWindow.setPendingDelivery(pending.p.id,
+                                            pending.p.delivery === appWindow.kDeliveryQueue
+                                            ? appWindow.kDeliverySteer : appWindow.kDeliveryQueue)
+                                    }
+                                }
+                                Button {
+                                    visible: pending.menuOpen
+                                    height: Theme.itemSizeExtraSmall
+                                    text: qsTr("Cancel")
+                                    onClicked: {
+                                        pending.setMenu(false)
+                                        appWindow.cancelPending(pending.p.id)
+                                    }
+                                }
                             }
                         }
                     }

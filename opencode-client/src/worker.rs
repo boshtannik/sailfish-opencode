@@ -1081,6 +1081,64 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 }
                             });
                         }
+                        Cmd::SetDelivery { session, id, delivery } => {
+                            match client.update_inbox(session, id, *delivery).await {
+                                // `session.inbox.delivery.changed` relabels it.
+                                Ok(api::InboxUpdate::Changed) => {}
+                                // Delivered or cancelled meanwhile, or already
+                                // that delivery: re-read what the server holds.
+                                Ok(api::InboxUpdate::Conflict) => {
+                                    refresh_inbox(&client, &dispatcher, &inbox, current_session.as_deref()).await;
+                                }
+                                Err(e) => log::warn!("update_inbox {id}: {e}"),
+                            }
+                        }
+                        Cmd::RetryPrompt { id } => {
+                            let again = dispatcher.lock().await.inbox.retry(id);
+                            if let Some(e) = again {
+                                match e.kind {
+                                    // Same id: the server answers a prompt it
+                                    // already admitted with that record.
+                                    opencode_client::state::inbox::EntryKind::User { text, files } => {
+                                        if let Ok(mut q) = worker_prompts.lock() {
+                                            q.push(OutgoingPrompt { id: e.id, text, files, delivery: Some(e.delivery) });
+                                        }
+                                    }
+                                    opencode_client::state::inbox::EntryKind::Synthetic
+                                    | opencode_client::state::inbox::EntryKind::Compaction
+                                    | opencode_client::state::inbox::EntryKind::Move => {}
+                                }
+                                publish_inbox(&dispatcher, &inbox).await;
+                            }
+                        }
+                        Cmd::EditPrompt { id } => {
+                            let (taken, session) = {
+                                let mut st = dispatcher.lock().await;
+                                (st.inbox.take_failed(id), st.inbox.session().map(str::to_string))
+                            };
+                            if let Some(e) = taken {
+                                // The failed send may have reached the server
+                                // after all; the edit replaces it, so it must
+                                // not be delivered too. The server answers
+                                // success whether or not it holds the id.
+                                if let Some(sid) = session {
+                                    if let Err(e) = client.cancel_inbox(&sid, id).await {
+                                        log::info!("cancel_inbox {id} after edit: {e}");
+                                    }
+                                }
+                                match e.kind {
+                                    opencode_client::state::inbox::EntryKind::User { text, .. } => {
+                                        if let Ok(mut q) = worker_pending.lock() {
+                                            q.push(format!("{RESTORE_DRAFT_TAG}{text}"));
+                                        }
+                                    }
+                                    opencode_client::state::inbox::EntryKind::Synthetic
+                                    | opencode_client::state::inbox::EntryKind::Compaction
+                                    | opencode_client::state::inbox::EntryKind::Move => {}
+                                }
+                                publish_inbox(&dispatcher, &inbox).await;
+                            }
+                        }
                         Cmd::CancelInbox { session, id } => {
                             // Marked first, so a second tap sends nothing.
                             if !dispatcher.lock().await.inbox.request_cancel(id) {

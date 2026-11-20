@@ -18,6 +18,26 @@ fn abort_resumes_only_when_asked() {
 }
 
 #[test]
+fn set_delivery_carries_the_wire_name() {
+    use opencode_client::types::v2::Delivery;
+    let c = Cmd::SetDelivery { session: "ses1".into(), id: "msg_1".into(), delivery: Delivery::Steer };
+    assert_eq!(
+        c.to_value(),
+        json!({ "cmd": "set_delivery", "session": "ses1", "id": "msg_1", "delivery": "steer" })
+    );
+    assert!(serde_json::from_value::<Cmd>(json!({
+        "cmd": "set_delivery", "session": "ses1", "id": "msg_1", "delivery": "soon"
+    }))
+    .is_err());
+}
+
+#[test]
+fn failed_prompts_are_retried_or_edited_by_id() {
+    assert_eq!(Cmd::RetryPrompt { id: "msg_1".into() }.to_value(), json!({ "cmd": "retry_prompt", "id": "msg_1" }));
+    assert_eq!(Cmd::EditPrompt { id: "msg_1".into() }.to_value(), json!({ "cmd": "edit_prompt", "id": "msg_1" }));
+}
+
+#[test]
 fn cancel_inbox_names_the_session_and_the_item() {
     let c = Cmd::CancelInbox { session: "ses1".into(), id: "msg_1".into() };
     assert_eq!(c.to_value(), json!({ "cmd": "cancel_inbox", "session": "ses1", "id": "msg_1" }));

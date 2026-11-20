@@ -562,6 +562,20 @@ async fn a_cancel_gives_the_text_back_on_the_event() {
     .await;
 }
 
+/// Retry sends a failed prompt again under the same id.
+#[tokio::test]
+async fn retry_resends_under_the_same_id() {
+    with_worker(|s| s.fail_prompts = true, |r| async move {
+        let id = r.prompt("hello");
+        r.until("the send fails", |r| r.inbox().contains(&(id.clone(), INBOX_STATE_FAILED.to_string()))).await;
+        r.server.lock().unwrap().fail_prompts = false;
+        r.command(Cmd::RetryPrompt { id: id.clone() });
+        r.until("the retry is sent", |r| r.server.lock().unwrap().ids.len() == 2).await;
+        assert_eq!(r.server.lock().unwrap().ids, vec![Some(id.clone()), Some(id)]);
+    })
+    .await;
+}
+
 fn user_line(text: &str, id: &str) -> String {
     format!("{USER_PREFIX}{text}{MSG_ID_OPEN}{id}{TAG_CLOSE}")
 }
@@ -692,6 +706,29 @@ async fn a_steer_keeps_the_turns_tools_and_a_queued_prompt_starts_the_next_turn(
             position(&lines, "second answer"),
         );
         assert!(a < q && q < b, "answer {a}, queued prompt {q}, next answer {b}: {lines:?}");
+    })
+    .await;
+}
+
+/// Edit after a failed send: the failed copy is removed on the server, in
+/// case it got there after all, and cannot come back; the edited text goes
+/// out under a new id.
+#[tokio::test]
+async fn an_edit_replaces_the_failed_send_under_a_new_id() {
+    with_worker(|s| s.fail_prompts = true, |r| async move {
+        let id = r.prompt("fix it");
+        r.until("the send fails", |r| r.has(&id, INBOX_STATE_FAILED)).await;
+        r.command(Cmd::EditPrompt { id: id.clone() });
+        let restore = format!("{RESTORE_DRAFT_TAG}fix it");
+        r.until("text back", |r| r.lines().contains(&restore)).await;
+        r.until("the failed copy is removed", |r| r.calls().contains(&format!("cancel:ses1:{id}"))).await;
+        r.enqueued(&id, "fix it", "steer");
+        r.server.lock().unwrap().fail_prompts = false;
+        let edited = r.prompt("fix it properly");
+        r.until("the edit is pending", |r| r.has(&edited, INBOX_STATE_PENDING)).await;
+        assert_ne!(edited, id);
+        assert_eq!(r.server.lock().unwrap().ids, vec![Some(id.clone()), Some(edited.clone())]);
+        assert!(!r.inbox().iter().any(|(i, _)| *i == id), "the failed copy stays gone: {:?}", r.inbox());
     })
     .await;
 }

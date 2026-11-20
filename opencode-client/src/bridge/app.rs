@@ -313,6 +313,32 @@ pub struct AppBridge {
             self.push_command(Cmd::Summarize { id }.to_value());
         }
     }),
+    /// QML: switch a pending prompt of `session` to `delivery` (steer/queue).
+    set_pending_delivery: qt_method!(fn set_pending_delivery(&self, session: QString, id: QString, delivery: QString) {
+        let (session, id, name) = (session.to_string(), id.to_string(), delivery.to_string());
+        log::info!("QML set_pending_delivery {session:?} {id:?} {name:?}");
+        match serde_json::from_value::<Delivery>(serde_json::Value::String(name.clone())) {
+            Ok(delivery) if !session.is_empty() && !id.is_empty() => {
+                self.push_command(Cmd::SetDelivery { session, id, delivery }.to_value());
+            }
+            Ok(_) => log::warn!("set_pending_delivery: no session or id; ignored"),
+            Err(_) => log::warn!("set_pending_delivery: unknown delivery {name:?}"),
+        }
+    }),
+    /// QML: send a failed prompt again.
+    retry_pending: qt_method!(fn retry_pending(&self, id: QString) {
+        let id = id.to_string();
+        if !id.is_empty() {
+            self.push_command(Cmd::RetryPrompt { id }.to_value());
+        }
+    }),
+    /// QML: take a failed prompt back into the composer.
+    edit_pending: qt_method!(fn edit_pending(&self, id: QString) {
+        let id = id.to_string();
+        if !id.is_empty() {
+            self.push_command(Cmd::EditPrompt { id }.to_value());
+        }
+    }),
     /// QML: cancel a pending prompt of `session`.
     cancel_pending: qt_method!(fn cancel_pending(&self, session: QString, id: QString) {
         let (session, id) = (session.to_string(), id.to_string());

@@ -1533,6 +1533,18 @@ ApplicationWindow {
     }
     function abortSession(id) { bridge.abort_session(id) }
     function cancelPending(id) { bridge.cancel_pending(app.currentSessionId, id) }
+    function setPendingDelivery(id, delivery) { bridge.set_pending_delivery(app.currentSessionId, id, delivery) }
+    function retryPending(id) { bridge.retry_pending(id) }
+    function editPending(id) { bridge.edit_pending(id) }
+    // Deliver a paused prompt now. A queued one is switched to steer, which
+    // wakes the session; a paused steer needs the wake itself (switching it
+    // to steer again would be refused as no change).
+    function sendPendingNow(p) {
+        if (p.delivery === app.kDeliveryQueue)
+            app.setPendingDelivery(p.id, app.kDeliverySteer)
+        else
+            app.resumeSession()
+    }
     function resumeSession() {
         if (app.currentSessionId !== "")
             bridge.resume_session(app.currentSessionId)
