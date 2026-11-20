@@ -94,10 +94,9 @@ ApplicationWindow {
     property bool sendImmediately: sendImmediatelySetting.value !== undefined
                                    ? sendImmediatelySetting.value : false
     // Settings → Input & Voice: whether the composer stays open while the agent
-    // works (off unless the user turns it on; off is the locked composer), and
-    // what a message sent meanwhile does: steer the running turn or queue the
-    // next.
-    property bool sendWhileBusy: sendWhileBusySetting.value === true
+    // works (on by default; off restores the locked composer), and what a
+    // message sent meanwhile does: steer the running turn or queue the next.
+    property bool sendWhileBusy: sendWhileBusySetting.value !== false
     property string busyDelivery: busyDeliverySetting.value === app.kDeliveryQueue
                                   ? app.kDeliveryQueue : app.kDeliverySteer
     // OpenCode Console device-login state (worker → QML): {state,url,code,message}.
