@@ -579,10 +579,8 @@ impl OpenCodeApi for V2Adapter {
         }
     }
 
-    /// POST /api/session/{id}/prompt `{prompt: {text*, agents?}}` →
-    /// `{data: Inbox.User}`. The request body nests the prompt under a `prompt`
-    /// key (the bundled opencode 1.19.0 rejects a flat `{text}` with
-    /// `Missing key at ["prompt"]`), and v2 `agents` is an array of
+    /// POST /api/session/{id}/prompt `{text*, files?, agents?}` →
+    /// `{data: Inbox.User}`. v2 `agents` is an array of
     /// `Prompt.AgentAttachment` objects (`{name}`), not bare name strings —
     /// sending `["build"]` is rejected with 400. The response's `data.id` is
     /// the user-message ID the server assigned (same value it later stores as
