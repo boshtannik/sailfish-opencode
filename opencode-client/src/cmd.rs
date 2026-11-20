@@ -92,8 +92,12 @@ pub enum Cmd {
     Summarize {
         id: String,
     },
+    /// Stop the session's run. With `resume`, the server then carries on
+    /// with the pending steers (it does so even when nothing was running).
     Abort {
         id: String,
+        #[serde(default)]
+        resume: bool,
     },
     /// Cancel a pending prompt (`session`'s inbox item `id`).
     CancelInbox {

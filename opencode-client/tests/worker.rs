@@ -477,7 +477,7 @@ async fn a_failed_send_from_idle_returns_to_idle() {
 async fn a_stop_interrupts_the_shown_session() {
     with_worker(|s| s.interrupted = true, |r| async move {
         r.busy().await;
-        r.command(Cmd::Abort { id: SES.into() });
+        r.command(Cmd::Abort { id: SES.into(), resume: false });
         r.until("the stop is sent", |r| r.calls().iter().any(|c| c == "abort:ses1:false")).await;
     })
     .await;
@@ -518,7 +518,7 @@ async fn a_steer_lands_between_the_answer_and_its_continuation() {
 async fn a_stop_leaves_the_status_to_the_runs_events() {
     with_worker(|s| s.interrupted = true, |r| async move {
         r.busy().await;
-        r.command(Cmd::Abort { id: SES.into() });
+        r.command(Cmd::Abort { id: SES.into(), resume: false });
         r.until("the stop is sent", |r| r.calls().iter().any(|c| c == "abort:ses1:false")).await;
         assert_eq!(r.status(), STATUS_BUSY);
         r.send(v2keys::EXECUTION_INTERRUPTED, serde_json::json!({ "sessionID": SES }));
@@ -533,7 +533,7 @@ async fn a_stop_leaves_the_status_to_the_runs_events() {
 async fn a_stop_with_nothing_running_returns_to_idle() {
     with_worker(|s| s.interrupted = false, |r| async move {
         r.busy().await;
-        r.command(Cmd::Abort { id: SES.into() });
+        r.command(Cmd::Abort { id: SES.into(), resume: false });
         r.until("idle", |r| r.status() == STATUS_IDLE).await;
     })
     .await;
@@ -696,6 +696,31 @@ async fn a_steer_keeps_the_turns_tools_and_a_queued_prompt_starts_the_next_turn(
     .await;
 }
 
+/// Stop, then Send for the unsent steers: the status goes busy → idle →
+/// busy, each step owned by the run's events, and the parked steer is
+/// pending again.
+#[tokio::test]
+async fn stop_then_send_goes_busy_idle_busy() {
+    with_worker(|s| s.interrupted = true, |r| async move {
+        r.busy().await;
+        r.server.lock().unwrap().inbox = items(&[("msg_s", "fix it", "steer")]);
+        r.enqueued("msg_s", "fix it", "steer");
+        r.until("pending", |r| r.has("msg_s", INBOX_STATE_PENDING)).await;
+        r.command(Cmd::Abort { id: SES.into(), resume: false });
+        r.until("the stop is sent", |r| r.calls().iter().any(|c| c == "abort:ses1:false")).await;
+        assert_eq!(r.status(), STATUS_BUSY);
+        r.send(v2keys::EXECUTION_INTERRUPTED, serde_json::json!({ "sessionID": SES }));
+        r.until("idle and parked", |r| r.status() == STATUS_IDLE && r.has("msg_s", INBOX_STATE_PAUSED)).await;
+        // Send on an idle session: nothing is interrupted, the steers wake.
+        r.server.lock().unwrap().interrupted = false;
+        r.command(Cmd::Abort { id: SES.into(), resume: true });
+        r.until("the resume is sent", |r| r.calls().iter().any(|c| c == "abort:ses1:true")).await;
+        r.send(v2keys::EXECUTION_STARTED, serde_json::json!({ "sessionID": SES }));
+        r.until("busy and pending", |r| r.status() == STATUS_BUSY && r.has("msg_s", INBOX_STATE_PENDING)).await;
+    })
+    .await;
+}
+
 /// Stop tapped twice: both reach the server, and the app stays busy until
 /// the run's own `execution.interrupted`; the steer is then parked.
 #[tokio::test]
@@ -705,8 +730,8 @@ async fn a_stop_tapped_twice_waits_for_the_runs_end() {
         r.server.lock().unwrap().inbox = items(&[("msg_s", "fix it", "steer")]);
         r.enqueued("msg_s", "fix it", "steer");
         r.until("pending", |r| r.has("msg_s", INBOX_STATE_PENDING)).await;
-        r.command(Cmd::Abort { id: SES.into() });
-        r.command(Cmd::Abort { id: SES.into() });
+        r.command(Cmd::Abort { id: SES.into(), resume: false });
+        r.command(Cmd::Abort { id: SES.into(), resume: false });
         r.until("both stops are sent", |r| r.calls().iter().filter(|c| *c == "abort:ses1:false").count() == 2).await;
         assert_eq!(r.status(), STATUS_BUSY);
         r.send(v2keys::EXECUTION_INTERRUPTED, serde_json::json!({ "sessionID": SES }));

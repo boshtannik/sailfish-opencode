@@ -326,7 +326,16 @@ pub struct AppBridge {
         let id = id.to_string();
         log::info!("QML abort_session {id:?}");
         if !id.is_empty() {
-            self.push_command(Cmd::Abort { id }.to_value());
+            self.push_command(Cmd::Abort { id, resume: false }.to_value());
+        }
+    }),
+    /// QML: carry on with the steers a stop left waiting (an interrupt with
+    /// resume; nothing is running, so only the wake remains).
+    resume_session: qt_method!(fn resume_session(&self, id: QString) {
+        let id = id.to_string();
+        log::info!("QML resume_session {id:?}");
+        if !id.is_empty() {
+            self.push_command(Cmd::Abort { id, resume: true }.to_value());
         }
     }),
     /// QML: id of the current session (read-only, updated by the worker).

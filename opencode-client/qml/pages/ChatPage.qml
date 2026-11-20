@@ -301,7 +301,8 @@ Item {
             top: compactionBanner.visible ? compactionBanner.bottom : (retryBanner.visible ? retryBanner.bottom : header.bottom)
             left: parent.left
             right: parent.right
-            bottom: revertStrip.visible ? revertStrip.top : attachStrip.top
+            bottom: pausedStrip.visible ? pausedStrip.top
+                                        : (revertStrip.visible ? revertStrip.top : attachStrip.top)
         }
         model: appWindow.chatModel
         clip: true
@@ -1741,6 +1742,77 @@ Item {
         }
 
         // Hairline separating the banner from the chat above.
+        Rectangle {
+            anchors {
+                left: parent.left
+                right: parent.right
+                top: parent.top
+            }
+            height: 1
+            color: Theme.rgba(Theme.primaryColor, 0.15)
+        }
+    }
+
+    // Steers a stop (or a failed run) left waiting: nothing will deliver them
+    // until the session is woken. Stop itself stopped at once; here the user
+    // decides afterwards. Send resumes with them, Discard cancels them and
+    // gives their text back.
+    Item {
+        id: pausedStrip
+        readonly property var steers: appWindow.pendingInbox.filter(function(p) {
+            return p.delivery === appWindow.kDeliverySteer && p.state === appWindow.kInboxStatePaused
+        })
+        visible: !chatPage.busy && steers.length > 0
+        height: visible ? Theme.itemSizeSmall : 0
+        anchors {
+            left: parent.left
+            right: parent.right
+            bottom: revertStrip.visible ? revertStrip.top : attachStrip.top
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.rgba(Theme.highlightColor, 0.15)
+        }
+
+        Label {
+            anchors {
+                left: parent.left
+                leftMargin: Theme.horizontalPageMargin
+                right: pausedButtons.left
+                rightMargin: Theme.paddingMedium
+                verticalCenter: parent.verticalCenter
+            }
+            text: qsTr("Unsent steers: %1").arg(pausedStrip.steers.length)
+            truncationMode: TruncationMode.Fade
+            font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+            color: Theme.secondaryColor
+        }
+
+        Row {
+            id: pausedButtons
+            anchors {
+                right: parent.right
+                rightMargin: Theme.horizontalPageMargin
+                verticalCenter: parent.verticalCenter
+            }
+            spacing: Theme.paddingSmall
+            Button {
+                height: Theme.itemSizeExtraSmall
+                text: qsTr("Send")
+                onClicked: appWindow.resumeSession()
+            }
+            Button {
+                height: Theme.itemSizeExtraSmall
+                text: qsTr("Discard")
+                onClicked: {
+                    var ids = pausedStrip.steers.map(function(p) { return p.id })
+                    for (var i = 0; i < ids.length; i++)
+                        appWindow.cancelPending(ids[i])
+                }
+            }
+        }
+
         Rectangle {
             anchors {
                 left: parent.left

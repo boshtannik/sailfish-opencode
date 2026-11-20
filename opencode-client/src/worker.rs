@@ -1096,11 +1096,11 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 publish_inbox(&dispatcher, &inbox).await;
                             }
                         }
-                        Cmd::Abort { id } => {
+                        Cmd::Abort { id, resume } => {
                             if id.is_empty() {
                                 continue;
                             }
-                            match client.abort(id, false).await {
+                            match client.abort(id, *resume).await {
                                 // The run stops: its `execution.interrupted`
                                 // sets the status, through the dispatcher like
                                 // every turn change. Setting Idle here as well

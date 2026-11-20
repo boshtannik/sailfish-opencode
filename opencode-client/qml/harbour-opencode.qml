@@ -1533,6 +1533,10 @@ ApplicationWindow {
     }
     function abortSession(id) { bridge.abort_session(id) }
     function cancelPending(id) { bridge.cancel_pending(app.currentSessionId, id) }
+    function resumeSession() {
+        if (app.currentSessionId !== "")
+            bridge.resume_session(app.currentSessionId)
+    }
     // `variant` (optional): reasoning preset to keep/apply; "" or omitted =
     // the server default (the server resets the variant when none is sent).
     function setModel(id, provider, model, variant) {
