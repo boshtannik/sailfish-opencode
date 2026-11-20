@@ -514,9 +514,22 @@ pub fn dispatch_v2(
             }
             Err(e) => from_data_error(env, &e),
         },
+        // Only now, on the server's word, does a cancel the user asked for
+        // give the text back: the DELETE succeeds even when the prompt was
+        // delivered in the race, and restoring it then would invite a
+        // duplicate send.
         k::SESSION_INBOX_CANCELLED => match from_data::<InboxRef>(env) {
             Ok(d) => {
-                state.inbox.cancelled(&d.session_id, &d.inbox_id);
+                if let Some((entry, true)) = state.inbox.cancelled(&d.session_id, &d.inbox_id) {
+                    match &entry.kind {
+                        EntryKind::User { text, .. } => {
+                            if let Ok(mut q) = stream.pending.lock() {
+                                q.push(format!("{}{text}", crate::markers::RESTORE_DRAFT_TAG));
+                            }
+                        }
+                        EntryKind::Synthetic | EntryKind::Compaction | EntryKind::Move => {}
+                    }
+                }
                 true
             }
             Err(e) => from_data_error(env, &e),

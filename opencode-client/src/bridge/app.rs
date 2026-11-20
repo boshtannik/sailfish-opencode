@@ -313,6 +313,14 @@ pub struct AppBridge {
             self.push_command(Cmd::Summarize { id }.to_value());
         }
     }),
+    /// QML: cancel a pending prompt of `session`.
+    cancel_pending: qt_method!(fn cancel_pending(&self, session: QString, id: QString) {
+        let (session, id) = (session.to_string(), id.to_string());
+        log::info!("QML cancel_pending {session:?} {id:?}");
+        if !session.is_empty() && !id.is_empty() {
+            self.push_command(Cmd::CancelInbox { session, id }.to_value());
+        }
+    }),
     /// QML: abort execution in the session.
     abort_session: qt_method!(fn abort_session(&self, id: QString) {
         let id = id.to_string();

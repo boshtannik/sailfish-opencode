@@ -136,6 +136,8 @@ ApplicationWindow {
     // is a control line `[[reverted]]<0|1>` carrying the session revert flag.
     readonly property string kMsgIdOpen: "[[m:"
     readonly property string kRevertedTag: "[[reverted]]"
+    // A cancelled prompt's text, back to the composer (`[[draft]]<text>`).
+    readonly property string kRestoreDraftTag: "[[draft]]"
     // Control line `[[clearfeed]]`: drop the whole visible transcript. The
     // worker emits it just before re-loading a session's history after the
     // server reported the session was compacted, so the reloaded history
@@ -955,6 +957,13 @@ ApplicationWindow {
                         continue
                     }
 
+                    // A cancelled prompt: its text goes back into the
+                    // composer, after whatever is being typed.
+                    if (app.lineIs(bodyTmp, app.kRestoreDraftTag)) {
+                        app.dictated(bodyTmp.substring(app.kRestoreDraftTag.length))
+                        continue
+                    }
+
                     // Control line: the session revert flag (`[[reverted]]<0|1>`).
                     // Drives the "Restore reverted messages" banner.
                     if (app.lineIs(bodyTmp, app.kRevertedTag)) {
@@ -1523,6 +1532,7 @@ ApplicationWindow {
         app.requestPage(2)
     }
     function abortSession(id) { bridge.abort_session(id) }
+    function cancelPending(id) { bridge.cancel_pending(app.currentSessionId, id) }
     // `variant` (optional): reasoning preset to keep/apply; "" or omitted =
     // the server default (the server resets the variant when none is sent).
     function setModel(id, provider, model, variant) {

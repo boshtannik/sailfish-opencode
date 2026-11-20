@@ -9,7 +9,8 @@
 //! (readonly constants `kTsOpen`, `kTsClose`, `kThinkTag`, `kUserPrefix`,
 //! `kSvcOpen`, `kErrOpen`, `kTagClose`, `kErrTag`, `kSttTag`, `kTtsTag`,
 //! `kTtsStopTag`, `kSttDoneTag`, `kArgSep`, `kMsgIdOpen`, `kRevertedTag`,
-//! `kInboxState*`, `kToolTag`, `kPartIdOpen`, `kClearFeedTag`, plus helpers
+//! `kRestoreDraftTag`, `kInboxState*`, `kToolTag`, `kPartIdOpen`,
+//! `kClearFeedTag`, plus helpers
 //! `stripTs`, `lineIs`, `partIdOf`, `stripPartId`, `liveIndexOf`). Keep both
 //! files in sync: only change a marker here and in the QML mirror.
 
@@ -49,6 +50,9 @@ pub const MSG_ID_OPEN: &str = "[[m:";
 /// Control line carrying the session revert flag (`[[reverted]]<0|1>`): QML
 /// shows a "Restore" banner while the tail is reverted.
 pub const REVERTED_TAG: &str = "[[reverted]]";
+/// Control line giving a cancelled prompt's text back to the composer
+/// (`[[draft]]<text>`); QML appends it to whatever is being typed.
+pub const RESTORE_DRAFT_TAG: &str = "[[draft]]";
 /// Tool-call line, rendered INLINE in the transcript (like opencode's TUI):
 /// `[[t:<ms>]][[tool]]<callID>\u001f<name>\u001f<status>\u001f<text>`.
 /// The worker re-emits it on EVERY state change; QML keeps one row per

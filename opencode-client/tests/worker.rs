@@ -16,7 +16,7 @@ use opencode_client::bridge::app::OutgoingPrompt;
 use opencode_client::cmd::Cmd;
 use opencode_client::event::dispatcher::DispatcherState;
 use opencode_client::markers::{
-    INBOX_STATE_FAILED, INBOX_STATE_PAUSED, INBOX_STATE_PENDING, MSG_ID_OPEN, STATUS_BUSY, STATUS_IDLE,
+    INBOX_STATE_FAILED, INBOX_STATE_PAUSED, INBOX_STATE_PENDING, MSG_ID_OPEN, RESTORE_DRAFT_TAG, STATUS_BUSY, STATUS_IDLE,
     STATUS_RETRY_PREFIX, TAG_CLOSE, USER_PREFIX,
 };
 use opencode_client::types::v2::form::FormInfo;
@@ -535,6 +535,29 @@ async fn a_stop_with_nothing_running_returns_to_idle() {
         r.busy().await;
         r.command(Cmd::Abort { id: SES.into() });
         r.until("idle", |r| r.status() == STATUS_IDLE).await;
+    })
+    .await;
+}
+
+/// Cancel gives the text back only on the server's cancelled event, once.
+#[tokio::test]
+async fn a_cancel_gives_the_text_back_on_the_event() {
+    with_worker(|_| {}, |r| async move {
+        r.busy().await;
+        r.send(v2keys::SESSION_INBOX_ENQUEUED, serde_json::json!({
+            "sessionID": SES, "inboxID": "msg_x",
+            "item": { "type": "user", "payload": { "text": "oops" }, "delivery": "steer" } }));
+        r.until("pending", |r| r.inbox().contains(&("msg_x".to_string(), INBOX_STATE_PENDING.to_string()))).await;
+        r.command(Cmd::CancelInbox { session: SES.into(), id: "msg_x".into() });
+        r.command(Cmd::CancelInbox { session: SES.into(), id: "msg_x".into() });
+        r.until("the cancel is sent", |r| r.calls().iter().any(|c| c == "cancel:ses1:msg_x")).await;
+        let restore = format!("{RESTORE_DRAFT_TAG}oops");
+        assert!(!r.lines().contains(&restore), "no text back before the server confirms");
+        r.send(v2keys::SESSION_INBOX_CANCELLED, serde_json::json!({ "sessionID": SES, "inboxID": "msg_x" }));
+        r.until("text back", |r| r.lines().contains(&restore)).await;
+        let calls = r.calls();
+        assert_eq!(calls.iter().filter(|c| *c == "cancel:ses1:msg_x").count(), 1, "a second tap sends nothing");
+        assert_eq!(r.lines().iter().filter(|l| **l == restore).count(), 1);
     })
     .await;
 }

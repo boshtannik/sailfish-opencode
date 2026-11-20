@@ -95,6 +95,11 @@ pub enum Cmd {
     Abort {
         id: String,
     },
+    /// Cancel a pending prompt (`session`'s inbox item `id`).
+    CancelInbox {
+        session: String,
+        id: String,
+    },
     SetModel {
         id: String,
         provider: String,

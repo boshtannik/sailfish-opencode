@@ -906,6 +906,25 @@ fn deliveries_that_are_not_our_prompts_add_no_line() {
     assert!(pushed(&fx).is_empty());
 }
 
+/// A cancel the user asked for gives the prompt's text back to the
+/// composer, once the server confirms it; one the user did not ask for
+/// (another client, a revert) gives nothing back.
+#[test]
+fn a_confirmed_cancel_puts_the_text_back_in_the_composer() {
+    use opencode_client::markers::RESTORE_DRAFT_TAG;
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    let mut state = inbox_state();
+    run(&mut fx, &mut state, k::SESSION_INBOX_ENQUEUED, enqueued_user("msg_1", "steer"));
+    run(&mut fx, &mut state, k::SESSION_INBOX_ENQUEUED, enqueued_user("msg_2", "steer"));
+    assert!(state.inbox.request_cancel("msg_1"));
+    let r = |id: &str| serde_json::json!({ "sessionID": "ses1", "inboxID": id });
+    run(&mut fx, &mut state, k::SESSION_INBOX_CANCELLED, r("msg_1"));
+    run(&mut fx, &mut state, k::SESSION_INBOX_CANCELLED, r("msg_1"));
+    run(&mut fx, &mut state, k::SESSION_INBOX_CANCELLED, r("msg_2"));
+    assert_eq!(pushed(&fx), vec![format!("{RESTORE_DRAFT_TAG}hi")]);
+}
+
 /// A revert commit deletes inbox rows without any event, so the worker is
 /// asked to re-read the inbox. Staging or clearing a revert deletes nothing.
 #[test]

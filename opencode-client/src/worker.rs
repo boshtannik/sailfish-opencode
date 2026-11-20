@@ -1081,6 +1081,21 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 }
                             });
                         }
+                        Cmd::CancelInbox { session, id } => {
+                            // Marked first, so a second tap sends nothing.
+                            if !dispatcher.lock().await.inbox.request_cancel(id) {
+                                continue;
+                            }
+                            publish_inbox(&dispatcher, &inbox).await;
+                            // Success proves nothing (the server answers it
+                            // for a prompt already delivered too):
+                            // `session.inbox.cancelled` settles it.
+                            if let Err(e) = client.cancel_inbox(session, id).await {
+                                log::warn!("cancel_inbox {id}: {e}");
+                                dispatcher.lock().await.inbox.cancel_failed(id);
+                                publish_inbox(&dispatcher, &inbox).await;
+                            }
+                        }
                         Cmd::Abort { id } => {
                             if id.is_empty() {
                                 continue;
