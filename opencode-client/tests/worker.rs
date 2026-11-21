@@ -1,0 +1,345 @@
+//! The worker loop (`worker::run_stream`) driven end to end against a fake
+//! server: scripted SSE events in, recorded API calls and QML-bound output
+//! out. These cover what only the loop decides: the order of its calls and
+//! how a send or a stop moves the status.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use futures_util::Stream;
+use tokio::sync::{mpsc, Mutex};
+
+use opencode_client::api::OpenCodeApi;
+use opencode_client::bridge::app::OutgoingPrompt;
+use opencode_client::cmd::Cmd;
+use opencode_client::event::dispatcher::DispatcherState;
+use opencode_client::markers::{STATUS_BUSY, STATUS_IDLE};
+use opencode_client::types::v2::form::FormInfo;
+use opencode_client::types::v2::integration::{Attempt, AttemptStatus};
+use opencode_client::types::v2::keys as v2keys;
+use opencode_client::types::v2::permission::{PermissionReplyKind, PermissionRequest, SavedPermission};
+use opencode_client::types::v2::EventEnvelope;
+use opencode_client::worker::{run_stream, StreamEnd};
+
+const SES: &str = "ses1";
+const UNSCRIPTED: &str = "fake server: not scripted";
+
+/// The worker writes a "last session" file and every test runs the same
+/// session: one test at a time.
+static SERIAL: StdMutex<()> = StdMutex::new(());
+
+/// What the fake server is told to answer, and what it was asked.
+#[derive(Default)]
+struct Server {
+    /// Every scripted call in order, as `name:arg` (e.g. `prompt:ses1`).
+    calls: Vec<String>,
+    /// `(session, text)` of every prompt.
+    prompts: Vec<(String, String)>,
+    fail_prompts: bool,
+    /// `interrupted` in the reply to a stop: was a run going?
+    interrupted: bool,
+}
+
+#[derive(Clone)]
+struct Fake {
+    server: Arc<StdMutex<Server>>,
+    events: Arc<StdMutex<Option<mpsc::UnboundedReceiver<EventEnvelope>>>>,
+}
+
+impl Fake {
+    fn log(&self, call: String) {
+        self.server.lock().unwrap().calls.push(call);
+    }
+}
+
+impl OpenCodeApi for Fake {
+    fn event_stream(
+        &self,
+    ) -> impl Future<Output = Result<Pin<Box<dyn Stream<Item = Result<EventEnvelope, String>> + Send>>, String>> + Send
+    {
+        let rx = self.events.lock().unwrap().take();
+        async move {
+            let rx = rx.ok_or_else(|| "fake server: stream already taken".to_string())?;
+            let s = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (Ok(e), rx)) });
+            Ok(Box::pin(s) as Pin<Box<dyn Stream<Item = Result<EventEnvelope, String>> + Send>>)
+        }
+    }
+    fn health(&self) -> impl Future<Output = Result<bool, String>> + Send {
+        async { Ok(true) }
+    }
+    fn global_dispose(&self) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn create_session(&self, _title: Option<&str>) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    /// Only `ses1` exists, so every run resumes it, whatever the last session
+    /// file says.
+    fn list_sessions(&self) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
+        async { Ok(serde_json::json!([{ "id": SES, "title": "t", "time": { "created": 1, "updated": 1 } }])) }
+    }
+    /// The worker asks this once it has resumed the session.
+    fn active_sessions(&self) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
+        self.log("active".to_string());
+        async { Ok(serde_json::json!({})) }
+    }
+    fn integration_oauth_connect(&self, _i: &str, _m: &str) -> impl Future<Output = Result<Attempt, String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn integration_oauth_status(&self, _i: &str, _a: &str) -> impl Future<Output = Result<AttemptStatus, String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn integration_oauth_complete(&self, _i: &str, _a: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn integration_oauth_cancel(&self, _i: &str, _a: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn rename_session(&self, _s: &str, _t: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn delete_session(&self, _s: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn get_session(&self, session_id: &str) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
+        let id = session_id.to_string();
+        async move { Ok(serde_json::json!({ "id": id })) }
+    }
+    fn fork_session(&self, _s: &str, _m: Option<&str>) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn revert_session(&self, _s: &str, _m: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn unrevert_session(&self, _s: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn summarize_session(&self, _s: &str, _p: &str, _m: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn providers(&self) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn session_todo(&self, _s: &str) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
+        async { Ok(serde_json::json!([])) }
+    }
+    fn set_model(&self, _s: &str, _p: &str, _m: &str, _v: Option<&str>) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn set_session_agent(&self, _s: &str, _a: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn session_messages(&self, _s: &str) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
+        async { Ok(serde_json::json!([])) }
+    }
+    fn prompt_async(
+        &self,
+        session_id: &str,
+        text: &str,
+        _files: &[String],
+        _agent: Option<String>,
+    ) -> impl Future<Output = Result<Option<String>, String>> + Send {
+        self.log(format!("prompt:{session_id}"));
+        let fail = {
+            let mut s = self.server.lock().unwrap();
+            s.prompts.push((session_id.to_string(), text.to_string()));
+            s.fail_prompts
+        };
+        async move { if fail { Err("HTTP 500".to_string()) } else { Ok(Some("msg_srv".to_string())) } }
+    }
+    fn abort(&self, session_id: &str) -> impl Future<Output = Result<bool, String>> + Send {
+        self.log(format!("abort:{session_id}"));
+        let interrupted = self.server.lock().unwrap().interrupted;
+        async move { Ok(interrupted) }
+    }
+    fn answer_permission(&self, _s: &str, _p: &str, _r: &PermissionReplyKind, _m: Option<&str>) -> impl Future<Output = Result<bool, String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn list_permissions(&self) -> impl Future<Output = Result<Option<Vec<PermissionRequest>>, String>> + Send {
+        async { Ok(Some(Vec::new())) }
+    }
+    fn list_session_permissions(&self, _s: &str) -> impl Future<Output = Result<Option<Vec<PermissionRequest>>, String>> + Send {
+        async { Ok(Some(Vec::new())) }
+    }
+    fn list_saved_permissions(&self) -> impl Future<Output = Result<Option<Vec<SavedPermission>>, String>> + Send {
+        async { Ok(Some(Vec::new())) }
+    }
+    fn remove_saved_permission(&self, _id: &str) -> impl Future<Output = Result<bool, String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn reply_form(&self, _s: &str, _f: &str, _a: serde_json::Value) -> impl Future<Output = Result<bool, String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn cancel_form(&self, _s: &str, _f: &str, _m: Option<&str>) -> impl Future<Output = Result<bool, String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn list_forms(&self) -> impl Future<Output = Result<Option<Vec<FormInfo>>, String>> + Send {
+        async { Ok(Some(Vec::new())) }
+    }
+    fn list_session_forms(&self, _s: &str) -> impl Future<Output = Result<Option<Vec<FormInfo>>, String>> + Send {
+        async { Ok(Some(Vec::new())) }
+    }
+    fn set_api_key(&self, _p: &str, _k: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err(UNSCRIPTED.to_string()) }
+    }
+    fn connected_providers(&self) -> impl Future<Output = Result<Vec<String>, String>> + Send {
+        async { Ok(Vec::new()) }
+    }
+}
+
+/// The handles a test drives and reads; the worker gets clones.
+struct Rig {
+    events: mpsc::UnboundedSender<EventEnvelope>,
+    server: Arc<StdMutex<Server>>,
+    pending: Arc<StdMutex<Vec<String>>>,
+    prompts: Arc<StdMutex<Vec<OutgoingPrompt>>>,
+    commands: Arc<StdMutex<Vec<String>>>,
+    status: Arc<StdMutex<String>>,
+}
+
+impl Rig {
+    fn send(&self, kind: &str, data: serde_json::Value) {
+        let env = EventEnvelope {
+            id: "evt".into(),
+            kind: kind.into(),
+            created: 1,
+            data,
+            location: None,
+            metadata: None,
+            durable: None,
+        };
+        self.events.send(env).expect("the worker listens");
+    }
+
+    fn prompt(&self, text: &str) {
+        self.prompts.lock().unwrap().push(OutgoingPrompt::from_qml(text, "").unwrap());
+    }
+
+    fn command(&self, c: Cmd) {
+        self.commands.lock().unwrap().push(c.to_value().to_string());
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.server.lock().unwrap().calls.clone()
+    }
+
+    fn status(&self) -> String {
+        self.status.lock().unwrap().clone()
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.pending.lock().unwrap().clone()
+    }
+
+    /// Poll until `cond` holds; the loop ticks every 200 ms, slower under
+    /// emulation, so a fixed sleep would be flaky.
+    async fn until(&self, what: &str, cond: impl Fn(&Rig) -> bool) {
+        for _ in 0..500 {
+            if cond(self) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "timed out waiting for: {what}\ncalls: {:?}\nstatus: {:?}\nlines: {:?}",
+            self.calls(),
+            self.status(),
+            self.lines()
+        );
+    }
+
+    /// The worker has resumed `ses1`.
+    async fn started(&self) {
+        self.until("startup", |r| r.calls().iter().any(|c| c == "active")).await;
+    }
+
+    async fn busy(&self) {
+        self.send(v2keys::EXECUTION_STARTED, serde_json::json!({ "sessionID": SES }));
+        self.until("busy", |r| r.status() == STATUS_BUSY).await;
+    }
+}
+
+/// Run `script` against a fresh worker; closing the event channel at the
+/// end of the script ends the worker's stream, and with it the test.
+async fn with_worker<F, Fut>(setup: impl FnOnce(&mut Server), script: F)
+where
+    F: FnOnce(Rig) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = Server::default();
+    setup(&mut server);
+    let server = Arc::new(StdMutex::new(server));
+    let (tx, rx) = mpsc::unbounded_channel();
+    let fake = Fake { server: server.clone(), events: Arc::new(StdMutex::new(Some(rx))) };
+    let s = || Arc::new(StdMutex::new(String::new()));
+    let rig = Rig {
+        events: tx,
+        server,
+        pending: Arc::new(StdMutex::new(Vec::new())),
+        prompts: Arc::new(StdMutex::new(Vec::new())),
+        commands: Arc::new(StdMutex::new(Vec::new())),
+        status: s(),
+    };
+    let worker = run_stream(
+        fake,
+        Arc::new(Mutex::new(DispatcherState::default())),
+        rig.pending.clone(),
+        rig.prompts.clone(),
+        rig.status.clone(),
+        s(),
+        rig.commands.clone(),
+        s(),
+        Arc::new(StdMutex::new(false)),
+        Arc::new(StdMutex::new(0)),
+        s(),
+        s(),
+        s(),
+        opencode_client::voice::VoiceState::with_status(s()),
+        s(),
+        s(),
+        s(),
+        s(),
+        s(),
+        s(),
+        opencode_client::auth::ConsoleLogin::default(),
+    );
+    let (ended, ()) = tokio::join!(worker, async move {
+        rig.started().await;
+        script(rig).await;
+    });
+    assert!(matches!(ended, Ok(StreamEnd::Reconnect)), "the worker ends with the stream");
+}
+
+#[tokio::test]
+async fn a_prompt_goes_to_the_shown_session() {
+    with_worker(|_| {}, |r| async move {
+        r.prompt("hello");
+        r.until("the prompt is sent", |r| !r.server.lock().unwrap().prompts.is_empty()).await;
+        assert_eq!(r.server.lock().unwrap().prompts, vec![(SES.to_string(), "hello".to_string())]);
+    })
+    .await;
+}
+
+/// A failed send that started from idle must not leave the app busy.
+#[tokio::test]
+async fn a_failed_send_from_idle_returns_to_idle() {
+    with_worker(|s| s.fail_prompts = true, |r| async move {
+        r.prompt("hello");
+        r.until("the send is tried", |r| r.calls().iter().any(|c| c == "prompt:ses1")).await;
+        r.until("idle", |r| r.status() == STATUS_IDLE).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_stop_interrupts_the_shown_session() {
+    with_worker(|s| s.interrupted = true, |r| async move {
+        r.busy().await;
+        r.command(Cmd::Abort { id: SES.into() });
+        r.until("the stop is sent", |r| r.calls().iter().any(|c| c == "abort:ses1")).await;
+    })
+    .await;
+}

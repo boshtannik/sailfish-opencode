@@ -24,7 +24,7 @@ use opencode_client::voice;
 /// Background worker: (1) SSE events → QML bridge, (2) prompts from QML → server.
 /// Why the SSE loop stopped. Drives the worker's decision: reconnect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StreamEnd {
+pub enum StreamEnd {
     /// The server closed the stream (or the session was dropped) — reconnect.
     Reconnect,
     // FIXME: Only one variant? Why this enum was created, maybe some other variants still required
@@ -356,7 +356,7 @@ fn v2_reasoning_key(assistant_message_id: &str, ordinal: i64) -> String {
 
 /// A single SSE session: `Ok(())` means the stream ended, `Err` means connection failed.
 #[allow(clippy::too_many_arguments)]
-async fn run_stream<A: api::OpenCodeApi>(
+pub async fn run_stream<A: api::OpenCodeApi>(
     client: A,
     dispatcher: event::dispatcher::SharedState,
     worker_pending: Arc<std::sync::Mutex<Vec<String>>>,
