@@ -76,9 +76,9 @@ These are not suggestions — they are the owner's explicit preferences. Keep th
   `sg docker -c "./mbuild.sh"`.
 - Test the host-testable crates (protocol `opencode-proto`, chat markdown
   renderer `opencode-markdown`) on the host: `make test`.
-- Test the `opencode-client` library (links Qt/SFOS, so it needs the SDK
-  cross toolchain + qemu): `make test-sdk` (`sg docker -c
-  "./scripts/test-sdk.sh"`). The host cannot run it.
+- Test the `opencode-client` crate, its `tests/` directory included (links
+  Qt/SFOS, so it needs the SDK cross toolchain + qemu): `make test-sdk`
+  (`sg docker -c "./scripts/test-sdk.sh"`). The host cannot run it.
 - The bundled `opencode` CLI version/hash are pinned in `mbuild.sh`
   (`OC_VERSION`, `OC_SHA256`); bump both together and re-verify `serve` on the
   phone.
