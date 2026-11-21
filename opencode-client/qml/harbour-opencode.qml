@@ -1208,7 +1208,7 @@ ApplicationWindow {
 
     // Base status independent of the retry detail token (`retry|…` counts as
     // busy). The worker sets `retry|<next_ms>|<attempt>|<message>` while the
-    // server is retrying a failed model call (see main.rs `session.status`).
+    // server is retrying a failed model call (see worker.rs `session.status`).
     function statusBase(s) {
         return s.indexOf(app.kServerStatusRetryPrefix) === 0 ? app.kServerStatusBusy : s
     }

@@ -12,7 +12,7 @@
 //!
 //! Type shape migration (message `type` union, `content[]`, compaction message,
 //! forms) is step 4; until then read methods return the unwrapped `data` as
-//! [`serde_json::Value`], so callers in `main.rs` compile unchanged.
+//! [`serde_json::Value`], so callers in `worker.rs` compile unchanged.
 
 use std::future::Future;
 

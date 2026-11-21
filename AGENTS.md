@@ -26,7 +26,7 @@ These are not suggestions — they are the owner's explicit preferences. Keep th
    `opencode-client/src/event/dispatcher.rs` (`note_unimplemented`) warns, once
    per event type, `"event '<type>' is not implemented in the UI yet — dispatch
    branch ignores it"`. Same idea in `human_session_error` (unknown error kind) and
-   the history loader in `main.rs` (unknown message-part type).
+   the history loader in `worker.rs` (unknown message-part type).
    Rationale: the project may be released as open source; contributors must be
    able to see where the client lags the server.
 

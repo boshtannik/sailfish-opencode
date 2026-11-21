@@ -1395,7 +1395,7 @@ pub async fn run_command(
             }
         }
         // Non-voice commands must not land here: they are handled by
-        // the dispatcher in main.rs (its match over Cmd is exhaustive — forgetting
+        // the dispatcher in worker.rs (its match over Cmd is exhaustive — forgetting
         // a variant when extending is impossible). A catch-all with a log
         // is enough here to notice a stray entry.
         other => {
