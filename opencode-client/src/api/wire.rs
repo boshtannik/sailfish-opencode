@@ -97,13 +97,6 @@ pub fn urlencode(s: &str) -> String {
     out
 }
 
-/// Build the v1-shaped provider catalog (`{providers:[{id, name, models}]}`)
-/// from a v2 `/api/model` response (`{location, data:[{id, providerID, name}]}`).
-///
-/// Models are grouped by `providerID` (providers in first-seen order, models
-/// within a provider sorted by id via the `BTreeMap`); each model carries the
-/// `name` and the ids of its reasoning `variants`, which `refresh_models` reads. A model without `id`/`providerID`
-/// is skipped. Kept free so it can be unit-tested without an HTTP server.
 /// Prompt `files` entries for local paths: `{uri: "file://…", name}`. The
 /// server reads each file, detects its type and inlines it for the model.
 /// A path that is not absolute cannot become a file uri and is skipped.
@@ -126,6 +119,13 @@ pub fn file_attachments(paths: &[String]) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// Build the v1-shaped provider catalog (`{providers:[{id, name, models}]}`)
+/// from a v2 `/api/model` response (`{location, data:[{id, providerID, name}]}`).
+///
+/// Models are grouped by `providerID` (providers in first-seen order, models
+/// within a provider sorted by id via the `BTreeMap`); each model carries the
+/// `name` and the ids of its reasoning `variants`, which `refresh_models` reads. A model without `id`/`providerID`
+/// is skipped. Kept free so it can be unit-tested without an HTTP server.
 pub fn fold_models_into_providers(v: &serde_json::Value) -> serde_json::Value {
     let empty = Vec::new();
     let models = v[k::DATA].as_array().unwrap_or(&empty);
