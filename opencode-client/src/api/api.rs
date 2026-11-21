@@ -23,7 +23,17 @@ use futures_util::Stream;
 use crate::types::v2::form::FormInfo;
 use crate::types::v2::integration::{Attempt, AttemptStatus};
 use crate::types::v2::permission::{PermissionReplyKind, PermissionRequest, SavedPermission};
-use crate::types::v2::EventEnvelope;
+use crate::types::v2::{Delivery, EventEnvelope};
+
+/// Per-prompt choices the server otherwise makes itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptOptions {
+    /// The user-message id to use (`msg_…`); `None` lets the server pick one.
+    pub id: Option<String>,
+    /// When the prompt reaches the agent; `None` means the server default
+    /// (steer).
+    pub delivery: Option<Delivery>,
+}
 
 /// Server protocol adapter (opencode 2.x).
 pub trait OpenCodeApi: Clone + Send + Sync + 'static {
@@ -182,6 +192,7 @@ pub trait OpenCodeApi: Clone + Send + Sync + 'static {
         text: &str,
         files: &[String],
         agent: Option<String>,
+        opts: &PromptOptions,
     ) -> impl Future<Output = Result<Option<String>, String>> + Send;
 
     /// POST /session/{id}/abort — abort execution.

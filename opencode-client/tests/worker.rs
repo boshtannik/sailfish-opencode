@@ -11,7 +11,7 @@ use std::time::Duration;
 use futures_util::Stream;
 use tokio::sync::{mpsc, Mutex};
 
-use opencode_client::api::OpenCodeApi;
+use opencode_client::api::{OpenCodeApi, PromptOptions};
 use opencode_client::bridge::app::OutgoingPrompt;
 use opencode_client::cmd::Cmd;
 use opencode_client::event::dispatcher::DispatcherState;
@@ -140,6 +140,7 @@ impl OpenCodeApi for Fake {
         text: &str,
         _files: &[String],
         _agent: Option<String>,
+        _opts: &PromptOptions,
     ) -> impl Future<Output = Result<Option<String>, String>> + Send {
         self.log(format!("prompt:{session_id}"));
         let fail = {

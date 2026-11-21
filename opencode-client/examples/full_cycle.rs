@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use opencode_client::api::{OpenCodeApi, V2Adapter};
+use opencode_client::api::{OpenCodeApi, PromptOptions, V2Adapter};
 use opencode_client::event::sse::SseClient;
 use opencode_client::server::{ServerConfig, ServerGuard};
 use opencode_client::types::v2::keys as k;
@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 5. Промпт.
     client
-        .prompt_async(&session_id, "Ответь одним числом: 2+2=?", &[], None)
+        .prompt_async(&session_id, "Ответь одним числом: 2+2=?", &[], None, &PromptOptions::default())
         .await?;
     println!("PASS: промпт отправлен");
 

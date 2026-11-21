@@ -24,8 +24,8 @@ use crate::types::v2::permission::{PermissionReplyKind, PermissionRequest, Saved
 use crate::types::v2::EventEnvelope;
 use crate::types::v2::keys as k;
 
-use super::api::OpenCodeApi;
-use super::wire::{self, active_credential_providers, file_attachments, fold_models_into_providers, parse_form_list, parse_permission_list, parse_saved_permission_list, urlencode};
+use super::api::{OpenCodeApi, PromptOptions};
+use super::wire::{self, active_credential_providers, fold_models_into_providers, parse_form_list, parse_permission_list, parse_saved_permission_list, prompt_body, urlencode};
 
 /// v2 protocol adapter. Cheap to clone (shared `reqwest` pool), so a
 /// background task can hold a copy.
@@ -573,10 +573,10 @@ impl OpenCodeApi for V2Adapter {
         }
     }
 
-    /// POST /api/session/{id}/prompt `{text*, files?, agents?}` →
-    /// `{data: Inbox.User}`. v2 `agents` is an array of
-    /// `Prompt.AgentAttachment` objects (`{name}`), not bare name strings —
-    /// sending `["build"]` is rejected with 400. The response's `data.id` is
+    /// POST /api/session/{id}/prompt `{text*, files?, agents?, id?, delivery?}`
+    /// → `{data: Inbox.User}` (body: see [`prompt_body`]). v2 `agents` is an
+    /// array of `Prompt.AgentAttachment` objects (`{name}`), not bare name
+    /// strings — sending `["build"]` is rejected with 400. The response's `data.id` is
     /// the user-message ID the server assigned (same value it later stores as
     /// the user `MessageInfo.id`), so the caller gets revert/fork id without
     /// waiting for an SSE event.
@@ -586,18 +586,11 @@ impl OpenCodeApi for V2Adapter {
         text: &str,
         files: &[String],
         agent: Option<String>,
+        opts: &PromptOptions,
     ) -> impl Future<Output = Result<Option<String>, String>> + Send {
-        let attachments = file_attachments(files);
+        let body = prompt_body(text, files, agent, opts);
         async move {
             let url = format!("{}/api/session/{}/prompt", self.base, session_id);
-            let mut body = serde_json::Map::new();
-            body.insert(k::TEXT.into(), serde_json::Value::String(text.to_string()));
-            if !attachments.is_empty() {
-                body.insert(k::FILES.into(), serde_json::Value::Array(attachments));
-            }
-            if let Some(a) = agent {
-                body.insert(k::AGENTS.into(), serde_json::json!([{ k::NAME: a }]));
-            }
             let resp = self
                 .authed(self.http.post(&url).json(&body))
                 .send()

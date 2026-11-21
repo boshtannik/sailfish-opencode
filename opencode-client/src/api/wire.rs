@@ -2,6 +2,7 @@
 //! without any HTTP. `V2Adapter` does the IO and uses these; they are kept
 //! apart so they can be tested on their own.
 
+use super::api::PromptOptions;
 use crate::types::v2::form::FormInfo;
 use crate::types::v2::keys as k;
 use crate::types::v2::permission::{PermissionRequest, SavedPermission};
@@ -95,6 +96,28 @@ pub fn urlencode(s: &str) -> String {
         }
     }
     out
+}
+
+/// The `POST …/prompt` body: `{text, files?, agents?, id?, delivery?}`, all at
+/// the top level. Absent options are left out so the server applies its own
+/// defaults. Kept free so it can be unit-tested without an HTTP server.
+pub fn prompt_body(text: &str, files: &[String], agent: Option<String>, opts: &PromptOptions) -> serde_json::Value {
+    let mut body = serde_json::Map::new();
+    body.insert(k::TEXT.into(), serde_json::Value::String(text.to_string()));
+    let attachments = file_attachments(files);
+    if !attachments.is_empty() {
+        body.insert(k::FILES.into(), serde_json::Value::Array(attachments));
+    }
+    if let Some(a) = agent {
+        body.insert(k::AGENTS.into(), serde_json::json!([{ k::NAME: a }]));
+    }
+    if let Some(id) = &opts.id {
+        body.insert(k::ID.into(), serde_json::Value::String(id.clone()));
+    }
+    if let Some(d) = opts.delivery {
+        body.insert(k::DELIVERY.into(), serde_json::json!(d));
+    }
+    serde_json::Value::Object(body)
 }
 
 /// Prompt `files` entries for local paths: `{uri: "file://…", name}`. The

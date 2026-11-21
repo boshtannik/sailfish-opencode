@@ -7,6 +7,7 @@
 
 pub mod event;
 pub mod form;
+pub mod inbox;
 pub mod integration;
 pub mod keys;
 pub mod message;
@@ -15,6 +16,7 @@ pub mod session;
 
 pub use event::EventEnvelope;
 pub use form::{Choice, Condition, Field, FormInfo};
+pub use inbox::Delivery;
 pub use integration::{Attempt, AttemptMode, AttemptStatus};
 pub use message::{
     AssistantFields, CompactionReason, CompactionStatus, Content, FileAttachment, FileSource, IdleOutcome,

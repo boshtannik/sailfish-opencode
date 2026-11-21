@@ -1,7 +1,46 @@
 //! The v2 wire format: request bodies and response payloads (api::wire).
 
 use opencode_client::api::wire::*;
+use opencode_client::api::PromptOptions;
+use opencode_client::types::v2::Delivery;
 use serde_json::json;
+
+/// Without options the body is exactly what the client always sent, so the
+/// server keeps choosing the id and the delivery (its default: steer).
+#[test]
+fn prompt_body_without_options_is_unchanged() {
+    let body = prompt_body("hi", &[], None, &PromptOptions::default());
+    assert_eq!(body, json!({ "text": "hi" }));
+}
+
+#[test]
+fn prompt_body_carries_files_and_agent() {
+    let body = prompt_body(
+        "",
+        &["/home/u/a.png".to_string()],
+        Some("plan".to_string()),
+        &PromptOptions::default(),
+    );
+    assert_eq!(
+        body,
+        json!({
+            "text": "",
+            "files": [{ "uri": "file:///home/u/a.png", "name": "a.png" }],
+            "agents": [{ "name": "plan" }]
+        })
+    );
+}
+
+/// `id` and `delivery` sit at the top level of the body, next to `text`
+/// (protocol `session.prompt` payload), not inside a nested object.
+#[test]
+fn prompt_body_carries_id_and_delivery() {
+    let opts = PromptOptions { id: Some("msg_abc".into()), delivery: Some(Delivery::Queue) };
+    let body = prompt_body("hi", &[], None, &opts);
+    assert_eq!(body, json!({ "text": "hi", "id": "msg_abc", "delivery": "queue" }));
+    let steer = PromptOptions { id: None, delivery: Some(Delivery::Steer) };
+    assert_eq!(prompt_body("hi", &[], None, &steer), json!({ "text": "hi", "delivery": "steer" }));
+}
 
 /// The server's pending permission list (`{location, data:[Permission.Request]}`).
 #[test]
