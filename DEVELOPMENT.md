@@ -130,7 +130,7 @@ sg docker -c "./mbuild.sh"            # debug — fast, for development
 sg docker -c "./mbuild.sh --release"  # release — optimized
 ```
 
-Output: `harbour-opencode-0.2.77-N.aarch64.rpm`, copied next to `mbuild.sh`.
+Output: `harbour-opencode-1.0.0-N.aarch64.rpm`, copied next to `mbuild.sh`.
 Each build bumps `Release:` in the spec, so the phone sees it as an update.
 
 `--no-icon` keeps the current launcher icon instead of generating a new

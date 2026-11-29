@@ -1226,6 +1226,18 @@ lang drücken — entfernen</translation>
         <source>idle</source>
         <translation>bereit</translation>
     </message>
+    <message>
+        <source>retrying</source>
+        <translation>erneuter Versuch</translation>
+    </message>
+    <message>
+        <source>in %1 s</source>
+        <translation>in %1 s</translation>
+    </message>
+    <message>
+        <source>attempt #%1</source>
+        <translation>Versuch %1</translation>
+    </message>
 </context>
 <context>
     <name>ModelPickerPage</name>

@@ -1226,6 +1226,18 @@ long press — remove</source>
         <source>idle</source>
         <translation>готовий</translation>
     </message>
+    <message>
+        <source>retrying</source>
+        <translation>повтор</translation>
+    </message>
+    <message>
+        <source>in %1 s</source>
+        <translation>за %1 с</translation>
+    </message>
+    <message>
+        <source>attempt #%1</source>
+        <translation>спроба %1</translation>
+    </message>
 </context>
 <context>
     <name>ModelPickerPage</name>

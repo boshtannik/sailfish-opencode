@@ -1226,6 +1226,18 @@ pitkä painallus — poista</translation>
         <source>idle</source>
         <translation>valmis</translation>
     </message>
+    <message>
+        <source>retrying</source>
+        <translation>yritetään uudelleen</translation>
+    </message>
+    <message>
+        <source>in %1 s</source>
+        <translation>%1 s kuluttua</translation>
+    </message>
+    <message>
+        <source>attempt #%1</source>
+        <translation>yritys %1</translation>
+    </message>
 </context>
 <context>
     <name>ModelPickerPage</name>

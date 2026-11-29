@@ -47,6 +47,8 @@ for arg in "$@"; do
     esac
 done
 
+"$PROJ/tools/check_translations.sh" --strict
+
 mkdir -p "$OUT"
 mkdir -p "$CACHE/cargo"
 chmod 777 "$CACHE" "$CACHE/cargo"

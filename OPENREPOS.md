@@ -82,6 +82,16 @@ opencode project — it is a community client that speaks the opencode server pr
 <b>Sailfish OS 5.1</b> (Sony Xperia 10 IV). Other architectures are not built yet.</p>
 ```
 
+## Changelog (1.0.0)
+
+```
+First stable release.
+- Native opencode client for Sailfish OS 5.1 with the v2 protocol and bundled engine.
+- Collapsible settings and an agent permission policy.
+- Localizations: English, Russian, Finnish, German and Ukrainian.
+- Strict translation check in the build: every catalog must be complete before an RPM is produced.
+```
+
 ## Changelog (0.2.77)
 
 ```
@@ -109,7 +119,7 @@ First public release.
 
 ## Attachments to upload
 
-- `harbour-opencode-0.2.77-1.aarch64.rpm` (release build — from `mbuild.sh --release`)
+- `harbour-opencode-1.0.0-1.aarch64.rpm` (release build — from `mbuild.sh --release`)
 - `screenshots/photo_*_2026-10-18_01-46-12.jpg` (4 screenshots, English UI)
 - `harbour-opencode.png` (86×86 icon)
 
@@ -124,6 +134,7 @@ First public release.
 1. [ ] Fix spec `URL:` → `https://github.com/boshtannik/sailfish-opencode` (done)
 2. [ ] Bump `Version` → `0.1.0` in `rpm/harbour-opencode.spec` (done)
 2a. [x] Bump `Version` → **`0.2.77`** and rebuild `--release` (2026-10-27)
+2b. [x] Bump `Version` → **`1.0.0`** with the strict translation check in `mbuild.sh` (2026-11-29)
 3. [ ] **Rename the GitHub repo** `boshtannik/mason` → `boshtannik/sailfish-opencode`
 4. [ ] Build the release RPM: `sg docker -c "./mbuild.sh --release"`
 5. [ ] Create the OpenRepos account and the app page (this file)
