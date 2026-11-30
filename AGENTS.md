@@ -26,7 +26,7 @@ These are not suggestions — they are the owner's explicit preferences. Keep th
    `opencode-client/src/event/dispatcher.rs` (`note_unimplemented`) warns, once
    per event type, `"event '<type>' is not implemented in the UI yet — dispatch
    branch ignores it"`. Same idea in `human_session_error` (unknown error kind) and
-   the history loader in `main.rs` (unknown message-part type).
+   the history loader in `worker.rs` (unknown message-part type).
    Rationale: the project may be released as open source; contributors must be
    able to see where the client lags the server.
 
@@ -76,9 +76,9 @@ These are not suggestions — they are the owner's explicit preferences. Keep th
   `sg docker -c "./mbuild.sh"`.
 - Test the host-testable crates (protocol `opencode-proto`, chat markdown
   renderer `opencode-markdown`) on the host: `make test`.
-- Test the `opencode-client` library (links Qt/SFOS, so it needs the SDK
-  cross toolchain + qemu): `make test-sdk` (`sg docker -c
-  "./scripts/test-sdk.sh"`). The host cannot run it.
+- Test the `opencode-client` crate, its `tests/` directory included (links
+  Qt/SFOS, so it needs the SDK cross toolchain + qemu): `make test-sdk`
+  (`sg docker -c "./scripts/test-sdk.sh"`). The host cannot run it.
 - The bundled `opencode` CLI version/hash are pinned in `mbuild.sh`
   (`OC_VERSION`, `OC_SHA256`); bump both together and re-verify `serve` on the
   phone.

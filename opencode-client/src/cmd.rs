@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings::Settings;
 use crate::types::v2::permission::PermissionReplyKind;
+use crate::types::v2::Delivery;
 
 /// Commands that QML sends to the worker as JSON `{"cmd": <name>, ...fields}`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,7 +93,31 @@ pub enum Cmd {
     Summarize {
         id: String,
     },
+    /// Stop the session's run. With `resume`, the server then carries on
+    /// with the pending steers (it does so even when nothing was running).
     Abort {
+        id: String,
+        #[serde(default)]
+        resume: bool,
+    },
+    /// Switch a pending prompt between steer and queue.
+    SetDelivery {
+        session: String,
+        id: String,
+        delivery: Delivery,
+    },
+    /// Send a failed prompt again, under the same id.
+    RetryPrompt {
+        id: String,
+    },
+    /// Take a failed prompt back into the composer; editing makes it a new
+    /// message.
+    EditPrompt {
+        id: String,
+    },
+    /// Cancel a pending prompt (`session`'s inbox item `id`).
+    CancelInbox {
+        session: String,
         id: String,
     },
     SetModel {

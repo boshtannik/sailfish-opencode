@@ -81,6 +81,82 @@
         <source>Marked files can&apos;t be read by this model and won&apos;t be sent</source>
         <translation>Позначені файли ця модель прочитати не може, їх не буде надіслано</translation>
     </message>
+    <message>
+        <source>Sending…</source>
+        <translation>Надсилання…</translation>
+    </message>
+    <message>
+        <source>Paused · hold to send or cancel</source>
+        <translation>Призупинено · утримуйте, щоб надіслати або скасувати</translation>
+    </message>
+    <message>
+        <source>Cancelling…</source>
+        <translation>Скасування…</translation>
+    </message>
+    <message>
+        <source>Not sent: %1</source>
+        <translation>Не надіслано: %1</translation>
+    </message>
+    <message>
+        <source>Queue · when the agent finishes</source>
+        <translation>Черга · коли агент завершить</translation>
+    </message>
+    <message>
+        <source>Steer · at the agent&apos;s next step</source>
+        <translation>Коригування · на наступному кроці агента</translation>
+    </message>
+    <message>
+        <source>Steer · waiting while the server retries</source>
+        <translation>Коригування · чекає, поки сервер повторює спробу</translation>
+    </message>
+    <message>
+        <source>Steer · waiting for your answer</source>
+        <translation>Коригування · чекає на вашу відповідь</translation>
+    </message>
+    <message>
+        <source>Queue a follow-up…</source>
+        <translation>Додати в чергу…</translation>
+    </message>
+    <message>
+        <source>Steer the agent…</source>
+        <translation>Скоригувати агента…</translation>
+    </message>
+    <message>
+        <source>Queue instead</source>
+        <translation>Краще в чергу</translation>
+    </message>
+    <message>
+        <source>Steer instead</source>
+        <translation>Краще скоригувати</translation>
+    </message>
+    <message>
+        <source>Stop the agent</source>
+        <translation>Зупинити агента</translation>
+    </message>
+    <message>
+        <source>Unsent steers: %1</source>
+        <translation>Ненадіслані коригування: %1</translation>
+    </message>
+    <message>
+        <source>Send</source>
+        <translation>Надіслати</translation>
+    </message>
+    <message>
+        <source>Discard</source>
+        <translation>Відкинути</translation>
+    </message>
+    <message>
+        <source>Retry</source>
+        <translation>Повторити</translation>
+    </message>
+    <message>
+        <source>Send now</source>
+        <translation>Надіслати зараз</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Скасувати</translation>
+    </message>
 </context>
 <context>
     <name>GlobalSettingsPage</name>
@@ -464,6 +540,38 @@ voice answers (Settings → Voice models).</source>
     <message>
         <source>Message buttons and the input bar (mic, attach, send)</source>
         <translation>Кнопки повідомлень і панель введення (мікрофон, вкладення, надсилання)</translation>
+    </message>
+    <message>
+        <source>While the agent works</source>
+        <translation>Поки агент працює</translation>
+    </message>
+    <message>
+        <source>Keep the input open</source>
+        <translation>Не блокувати введення</translation>
+    </message>
+    <message>
+        <source>Write and send messages while the agent is working. When this is off, the input is locked until it finishes.</source>
+        <translation>Пишіть і надсилайте повідомлення, поки агент працює. Якщо вимкнено, введення заблоковане, доки агент не завершить.</translation>
+    </message>
+    <message>
+        <source>Delivery</source>
+        <translation>Доставка</translation>
+    </message>
+    <message>
+        <source>Your message waits until the agent has finished, then goes out as a new prompt. Hold the send button to steer with a single message instead.</source>
+        <translation>Повідомлення чекає, доки агент завершить, а потім надсилається як новий запит. Утримуйте кнопку надсилання, щоб надіслати одне повідомлення як коригування.</translation>
+    </message>
+    <message>
+        <source>The agent reads your message after its current step and can change course. Hold the send button to queue a single message instead.</source>
+        <translation>Агент прочитає повідомлення після поточного кроку і може змінити курс. Утримуйте кнопку надсилання, щоб поставити одне повідомлення в чергу.</translation>
+    </message>
+    <message>
+        <source>Steer</source>
+        <translation>Коригування</translation>
+    </message>
+    <message>
+        <source>Queue</source>
+        <translation>Черга</translation>
     </message>
 </context>
 <context>

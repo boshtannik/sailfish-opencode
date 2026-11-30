@@ -9,7 +9,7 @@ Item {
     property var appWindow
 
     // Server-reported retry status: `retry|<next_ms>|<attempt>|<message>`
-    // (set by the worker on the `session.status` SSE event, see main.rs).
+    // (set by the worker on the `session.status` SSE event, see worker.rs).
     // The header itself stays one line ("waiting…"); the details (server
     // message + live countdown + attempt) live in ChatPage's retry banner.
     readonly property var retry: {

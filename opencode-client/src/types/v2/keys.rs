@@ -110,6 +110,8 @@ pub const INPUTS: &str = "inputs";
 /// Prompt body `files: [PromptInput.FileAttachment {uri, name?}]`; the
 /// server reads a `file://` uri itself and inlines it as base64.
 pub const FILES: &str = "files";
+/// Prompt body and inbox item `delivery: Session.Inbox.Delivery`.
+pub const DELIVERY: &str = "delivery";
 /// `PromptInput.FileAttachment.uri` / `Prompt.FileSource.uri`.
 pub const URI: &str = "uri";
 

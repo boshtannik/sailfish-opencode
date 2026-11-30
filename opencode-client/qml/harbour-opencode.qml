@@ -93,6 +93,12 @@ ApplicationWindow {
     property Component sessionSettingsPageComponent: sessionSettingsPageComponent
     property bool sendImmediately: sendImmediatelySetting.value !== undefined
                                    ? sendImmediatelySetting.value : false
+    // Settings → Input & Voice: whether the composer stays open while the agent
+    // works (on by default; off restores the locked composer), and what a
+    // message sent meanwhile does: steer the running turn or queue the next.
+    property bool sendWhileBusy: sendWhileBusySetting.value !== false
+    property string busyDelivery: busyDeliverySetting.value === app.kDeliveryQueue
+                                  ? app.kDeliveryQueue : app.kDeliverySteer
     // OpenCode Console device-login state (worker → QML): {state,url,code,message}.
     property var consoleLogin: ({ "state": "idle", "url": "", "code": "", "message": "" })
     // Verification URL already opened in the browser (auto-open only once).
@@ -125,13 +131,12 @@ ApplicationWindow {
     readonly property string kTtsStopTag: "[[ttsstop]]"
     readonly property string kSttDoneTag: "[[sttdone]]"
     // Revert/fork plumbing (mirror of markers.rs): `kMsgIdOpen` closes the
-    // message-id marker appended to a user-history line `…[[m:<id>]]`;
-    // `kSetMsgIdTag` is a control line `[[msgid]]<id>` attaching the id of a
-    // just-sent user message to the last id-less user bubble; `kRevertedTag`
+    // message-id marker appended to a user line `…[[m:<id>]]`; `kRevertedTag`
     // is a control line `[[reverted]]<0|1>` carrying the session revert flag.
     readonly property string kMsgIdOpen: "[[m:"
-    readonly property string kSetMsgIdTag: "[[msgid]]"
     readonly property string kRevertedTag: "[[reverted]]"
+    // A cancelled prompt's text, back to the composer (`[[draft]]<text>`).
+    readonly property string kRestoreDraftTag: "[[draft]]"
     // Control line `[[clearfeed]]`: drop the whole visible transcript. The
     // worker emits it just before re-loading a session's history after the
     // server reported the session was compacted, so the reloaded history
@@ -154,6 +159,15 @@ ApplicationWindow {
     readonly property string kServerStatusConnecting: "connecting"
     readonly property string kServerStatusIdle: "idle"
     readonly property string kServerStatusBusy: "busy"
+    // Pending-inbox entry states (markers.rs INBOX_STATE_*).
+    readonly property string kInboxStateSending: "sending"
+    readonly property string kInboxStatePending: "pending"
+    readonly property string kInboxStatePaused: "paused"
+    readonly property string kInboxStateCancelling: "cancelling"
+    readonly property string kInboxStateFailed: "failed"
+    // Delivery modes (Session.Inbox.Delivery).
+    readonly property string kDeliverySteer: "steer"
+    readonly property string kDeliveryQueue: "queue"
     readonly property string kServerStatusError: "error"
     readonly property string kServerStatusRetryPrefix: "retry|"
     // Tool statuses (mirror of types/tool.rs STATUS_*).
@@ -401,6 +415,11 @@ ApplicationWindow {
     // The worker reconciles the list with the server, so it is the source of
     // truth: a form is shown while the server still waits for its answer.
     property var pendingForms: []
+    // Prompts of the shown session not yet in its history
+    // (`[{id, text, files, delivery, state, error}]`, display order). The
+    // worker reconciles it with the server; a prompt enters the chat only
+    // when the server delivers it.
+    property var pendingInbox: []
     // The id of the form shown right now (a new id = a new form arrived).
     property string currentFormId: ""
     property bool formOverlayVisible: false
@@ -566,6 +585,14 @@ ApplicationWindow {
     ConfigurationValue {
         id: sendImmediatelySetting
         key: "/apps/harbour-opencode/sendImmediately"
+    }
+    ConfigurationValue {
+        id: sendWhileBusySetting
+        key: "/apps/harbour-opencode/sendWhileBusy"
+    }
+    ConfigurationValue {
+        id: busyDeliverySetting
+        key: "/apps/harbour-opencode/busyDelivery"
     }
     ConfigurationValue {
         id: showReasoningSetting
@@ -908,11 +935,7 @@ ApplicationWindow {
                         var text = line.substring(app.kSttTag.length).replace(/^\s+/, "")
                         if (text !== "") {
                             if (app.inputMode === "voice" || app.sendImmediately) {
-                                // Bubble into acc: app.messages = acc comes after the loop,
-                                // otherwise the bubble added by send() would be overwritten.
-                                acc = acc.concat(app.kTsOpen + Date.now() + app.kTsClose
-                                                + app.kUserPrefix + text)
-                                bridge.send_prompt(text)
+                                bridge.send_prompt(text, app.deliveryNow())
                             } else {
                                 app.dictated(text)
                             }
@@ -933,23 +956,10 @@ ApplicationWindow {
                         continue
                     }
 
-                    // Control line: the id of a just-sent user message
-                    // (`[[msgid]]<id>`). Attach it to the last user bubble that
-                    // still lacks an id, so revert/fork work on live messages
-                    // too (not only those restored from history).
-                    if (app.lineIs(bodyTmp, app.kSetMsgIdTag)) {
-                        var uid = bodyTmp.substring(app.kSetMsgIdTag.length).replace(/\s+$/, "")
-                        if (uid !== "") {
-                            for (var uk = acc.length - 1; uk >= 0; uk--) {
-                                var ub = app.stripTs(acc[uk])
-                                if (app.lineIs(ub, app.kUserPrefix)
-                                        && app.msgIdOf(acc[uk]) === "") {
-                                    acc[uk] = acc[uk] + app.kMsgIdOpen + uid + app.kTagClose
-                                    accMutated = true
-                                    break
-                                }
-                            }
-                        }
+                    // A cancelled prompt: its text goes back into the
+                    // composer, after whatever is being typed.
+                    if (app.lineIs(bodyTmp, app.kRestoreDraftTag)) {
+                        app.dictated(bodyTmp.substring(app.kRestoreDraftTag.length))
                         continue
                     }
 
@@ -1123,6 +1133,15 @@ ApplicationWindow {
                 console.log("saved permissions parse error: " + e)
             }
         }
+        bridge.gui_mark("inbox")
+        var ij = bridge.inbox_json()
+        if (app.pollChanged("inbox", ij)) {
+            try {
+                app.pendingInbox = JSON.parse(ij)
+            } catch (e) {
+                console.log("inbox parse error: " + e)
+            }
+        }
         bridge.gui_mark("forms")
         var fj = bridge.forms_json()
         if (fj !== "" && fj !== undefined) {
@@ -1208,7 +1227,7 @@ ApplicationWindow {
 
     // Base status independent of the retry detail token (`retry|…` counts as
     // busy). The worker sets `retry|<next_ms>|<attempt>|<message>` while the
-    // server is retrying a failed model call (see main.rs `session.status`).
+    // server is retrying a failed model call (see worker.rs `session.status`).
     function statusBase(s) {
         return s.indexOf(app.kServerStatusRetryPrefix) === 0 ? app.kServerStatusBusy : s
     }
@@ -1273,7 +1292,14 @@ ApplicationWindow {
         app.attachments = a
     }
 
-    function send(text) {
+    // The delivery a send uses now: the setting while the agent works, the
+    // server default ("") otherwise, where steer and queue behave the same.
+    function deliveryNow() {
+        return (app.pollBusy && app.sendWhileBusy) ? app.busyDelivery : ""
+    }
+
+    // `delivery`: steer, queue, or empty for the server default.
+    function send(text, delivery) {
         app.pokePoll()
         var t = ("" + text).trim()
         // Only files the current model can read are sent; the chips of the
@@ -1284,17 +1310,12 @@ ApplicationWindow {
         // A new prompt clears the revert server-side (the reverted tail is
         // dropped on the next turn), so the banner goes away too.
         app.reverted = false
-        var shown = t
-        for (var i = 0; i < files.length; i++)
-            shown += (shown === "" ? "" : "\n") + app.kAttachmentPrefix + files[i].name
-        var acc = app.messages
-        acc = acc.concat(app.kTsOpen + Date.now() + app.kTsClose
-                        + app.kUserPrefix + shown)
-        app.messages = acc
+        // No bubble here: the prompt shows as pending (pendingInbox) and
+        // enters the chat when the server delivers it.
         if (files.length > 0)
-            bridge.send_prompt_files(t, JSON.stringify(files.map(function(f) { return f.path })))
+            bridge.send_prompt_files(t, JSON.stringify(files.map(function(f) { return f.path })), delivery || "")
         else
-            bridge.send_prompt(t)
+            bridge.send_prompt(t, delivery || "")
         app.attachments = []
     }
 
@@ -1510,6 +1531,23 @@ ApplicationWindow {
         app.requestPage(2)
     }
     function abortSession(id) { bridge.abort_session(id) }
+    function cancelPending(id) { bridge.cancel_pending(app.currentSessionId, id) }
+    function setPendingDelivery(id, delivery) { bridge.set_pending_delivery(app.currentSessionId, id, delivery) }
+    function retryPending(id) { bridge.retry_pending(id) }
+    function editPending(id) { bridge.edit_pending(id) }
+    // Deliver a paused prompt now. A queued one is switched to steer, which
+    // wakes the session; a paused steer needs the wake itself (switching it
+    // to steer again would be refused as no change).
+    function sendPendingNow(p) {
+        if (p.delivery === app.kDeliveryQueue)
+            app.setPendingDelivery(p.id, app.kDeliverySteer)
+        else
+            app.resumeSession()
+    }
+    function resumeSession() {
+        if (app.currentSessionId !== "")
+            bridge.resume_session(app.currentSessionId)
+    }
     // `variant` (optional): reasoning preset to keep/apply; "" or omitted =
     // the server default (the server resets the variant when none is sent).
     function setModel(id, provider, model, variant) {
@@ -1679,6 +1717,8 @@ ApplicationWindow {
     onSoundOnFinishChanged: { soundOnFinishSetting.value = app.soundOnFinish; soundOnFinishSetting.sync() }
     onSoundOnPermissionChanged: { soundOnPermissionSetting.value = app.soundOnPermission; soundOnPermissionSetting.sync() }
     onSendImmediatelyChanged: { sendImmediatelySetting.value = app.sendImmediately; sendImmediatelySetting.sync() }
+    onSendWhileBusyChanged: { sendWhileBusySetting.value = app.sendWhileBusy; sendWhileBusySetting.sync() }
+    onBusyDeliveryChanged: { busyDeliverySetting.value = app.busyDelivery; busyDeliverySetting.sync() }
     onShowReasoningChanged: { showReasoningSetting.value = app.showReasoning; showReasoningSetting.sync() }
     onPttVibrateChanged: { pttVibrateSetting.value = app.pttVibrate; pttVibrateSetting.sync() }
     onDingSoundChanged: { if (app.dingSound) dingSetting.value = app.dingSound; dingSetting.sync() }

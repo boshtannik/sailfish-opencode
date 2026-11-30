@@ -23,7 +23,26 @@ use futures_util::Stream;
 use crate::types::v2::form::FormInfo;
 use crate::types::v2::integration::{Attempt, AttemptStatus};
 use crate::types::v2::permission::{PermissionReplyKind, PermissionRequest, SavedPermission};
-use crate::types::v2::EventEnvelope;
+use crate::types::v2::{Delivery, EventEnvelope, InboxItem};
+
+/// Per-prompt choices the server otherwise makes itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptOptions {
+    /// The user-message id to use (`msg_…`); `None` lets the server pick one.
+    pub id: Option<String>,
+    /// When the prompt reaches the agent; `None` means the server default
+    /// (steer).
+    pub delivery: Option<Delivery>,
+}
+
+/// Result of changing a pending item's delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboxUpdate {
+    Changed,
+    /// The item was already delivered or cancelled, or already had that
+    /// delivery (the server answers 409 to all three).
+    Conflict,
+}
 
 /// Server protocol adapter (opencode 2.x).
 pub trait OpenCodeApi: Clone + Send + Sync + 'static {
@@ -182,10 +201,30 @@ pub trait OpenCodeApi: Clone + Send + Sync + 'static {
         text: &str,
         files: &[String],
         agent: Option<String>,
+        opts: &PromptOptions,
     ) -> impl Future<Output = Result<Option<String>, String>> + Send;
 
-    /// POST /session/{id}/abort — abort execution.
-    fn abort(&self, session_id: &str) -> impl Future<Output = Result<bool, String>> + Send;
+    /// POST /session/{id}/abort — abort execution. With `resume`, the server
+    /// then carries on with any pending steers (and does so even when nothing
+    /// was running).
+    fn abort(&self, session_id: &str, resume: bool) -> impl Future<Output = Result<bool, String>> + Send;
+
+    /// GET /api/session/{id}/inbox — input admitted but not yet delivered.
+    fn inbox(&self, session_id: &str) -> impl Future<Output = Result<Vec<InboxItem>, String>> + Send;
+
+    /// DELETE /api/session/{id}/inbox/{inboxID} — cancel a pending item. The
+    /// server answers success even if the item was already delivered, so `Ok`
+    /// does not prove it was cancelled; only `session.inbox.cancelled` does.
+    fn cancel_inbox(&self, session_id: &str, inbox_id: &str) -> impl Future<Output = Result<(), String>> + Send;
+
+    /// PATCH /api/session/{id}/inbox/{inboxID} `{delivery}` — switch a pending
+    /// item between steer and queue; switching to steer wakes the session.
+    fn update_inbox(
+        &self,
+        session_id: &str,
+        inbox_id: &str,
+        delivery: Delivery,
+    ) -> impl Future<Output = Result<InboxUpdate, String>> + Send;
 
     /// POST /api/session/{sessionID}/permission/{requestID}/reply — answer a
     /// permission request. The body is `{decision, message?}` (v1 used

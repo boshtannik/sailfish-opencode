@@ -22,7 +22,7 @@ Page {
     readonly property string kRowModel: "model"
     readonly property string kRowUnlock: "unlock"
     readonly property string kRowMoreProviders: "more"
-    // `lockReason` values from the worker (main.rs append_locked_models).
+    // `lockReason` values from the worker (worker.rs append_locked_models).
     readonly property string kLockRejected: "rejected"
     // Up to this many models in total, every unlocked provider starts expanded.
     readonly property int smallCatalog: 12

@@ -81,6 +81,82 @@
         <source>Marked files can&apos;t be read by this model and won&apos;t be sent</source>
         <translation>Markierte Dateien kann dieses Modell nicht lesen; sie werden nicht gesendet</translation>
     </message>
+    <message>
+        <source>Sending…</source>
+        <translation>Wird gesendet…</translation>
+    </message>
+    <message>
+        <source>Paused · hold to send or cancel</source>
+        <translation>Angehalten · gedrückt halten zum Senden oder Abbrechen</translation>
+    </message>
+    <message>
+        <source>Cancelling…</source>
+        <translation>Wird abgebrochen…</translation>
+    </message>
+    <message>
+        <source>Not sent: %1</source>
+        <translation>Nicht gesendet: %1</translation>
+    </message>
+    <message>
+        <source>Queue · when the agent finishes</source>
+        <translation>Einreihen · wenn der Agent fertig ist</translation>
+    </message>
+    <message>
+        <source>Steer · at the agent&apos;s next step</source>
+        <translation>Steuern · beim nächsten Schritt des Agenten</translation>
+    </message>
+    <message>
+        <source>Steer · waiting while the server retries</source>
+        <translation>Steuern · wartet, während der Server es erneut versucht</translation>
+    </message>
+    <message>
+        <source>Steer · waiting for your answer</source>
+        <translation>Steuern · wartet auf Ihre Antwort</translation>
+    </message>
+    <message>
+        <source>Queue a follow-up…</source>
+        <translation>Folgenachricht einreihen…</translation>
+    </message>
+    <message>
+        <source>Steer the agent…</source>
+        <translation>Agent steuern…</translation>
+    </message>
+    <message>
+        <source>Queue instead</source>
+        <translation>Stattdessen einreihen</translation>
+    </message>
+    <message>
+        <source>Steer instead</source>
+        <translation>Stattdessen steuern</translation>
+    </message>
+    <message>
+        <source>Stop the agent</source>
+        <translation>Agent stoppen</translation>
+    </message>
+    <message>
+        <source>Unsent steers: %1</source>
+        <translation>Nicht gesendete Steuerungen: %1</translation>
+    </message>
+    <message>
+        <source>Send</source>
+        <translation>Senden</translation>
+    </message>
+    <message>
+        <source>Discard</source>
+        <translation>Verwerfen</translation>
+    </message>
+    <message>
+        <source>Retry</source>
+        <translation>Erneut senden</translation>
+    </message>
+    <message>
+        <source>Send now</source>
+        <translation>Jetzt senden</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Abbrechen</translation>
+    </message>
 </context>
 <context>
     <name>GlobalSettingsPage</name>
@@ -464,6 +540,38 @@ Sprachantworten zu aktivieren (Einstellungen → Sprachmodelle).</translation>
     <message>
         <source>Message buttons and the input bar (mic, attach, send)</source>
         <translation>Nachrichtenschaltflächen und die Eingabeleiste (Mikrofon, Anhang, Senden)</translation>
+    </message>
+    <message>
+        <source>While the agent works</source>
+        <translation>Während der Agent arbeitet</translation>
+    </message>
+    <message>
+        <source>Keep the input open</source>
+        <translation>Eingabe offen lassen</translation>
+    </message>
+    <message>
+        <source>Write and send messages while the agent is working. When this is off, the input is locked until it finishes.</source>
+        <translation>Nachrichten schreiben und senden, während der Agent arbeitet. Ist dies aus, bleibt die Eingabe gesperrt, bis er fertig ist.</translation>
+    </message>
+    <message>
+        <source>Delivery</source>
+        <translation>Zustellung</translation>
+    </message>
+    <message>
+        <source>Your message waits until the agent has finished, then goes out as a new prompt. Hold the send button to steer with a single message instead.</source>
+        <translation>Ihre Nachricht wartet, bis der Agent fertig ist, und wird dann als neuer Prompt gesendet. Halten Sie die Senden-Taste gedrückt, um eine einzelne Nachricht stattdessen zum Steuern zu senden.</translation>
+    </message>
+    <message>
+        <source>The agent reads your message after its current step and can change course. Hold the send button to queue a single message instead.</source>
+        <translation>Der Agent liest Ihre Nachricht nach seinem aktuellen Schritt und kann die Richtung ändern. Halten Sie die Senden-Taste gedrückt, um eine einzelne Nachricht stattdessen einzureihen.</translation>
+    </message>
+    <message>
+        <source>Steer</source>
+        <translation>Steuern</translation>
+    </message>
+    <message>
+        <source>Queue</source>
+        <translation>Einreihen</translation>
     </message>
 </context>
 <context>

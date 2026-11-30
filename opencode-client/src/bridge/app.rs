@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 use crate::cmd::Cmd;
 use crate::i18n::{err_line, now_ms};
 use crate::settings::Settings;
+use crate::state::message_id::new_message_id;
 use crate::types::v2::permission::PermissionReplyKind;
+use crate::types::v2::Delivery;
 
 /// Diagnostic marker written by the QML main thread: which poll() phase is
 /// running right now. `t` is `now_ms()` at the moment of the last write.
@@ -15,11 +17,15 @@ pub struct GuiMark {
 }
 
 /// One prompt from QML to the worker: the text and the absolute paths of the
-/// files attached to it (sent to the server as `file://` uris).
-#[derive(Debug, Clone, Default, PartialEq)]
+/// files attached to it (sent to the server as `file://` uris), under the
+/// user-message id the client chose for it, and when it should reach the
+/// agent (`None`: the server default).
+#[derive(Debug, Clone, PartialEq)]
 pub struct OutgoingPrompt {
+    pub id: String,
     pub text: String,
     pub files: Vec<String>,
+    pub delivery: Option<Delivery>,
 }
 
 impl OutgoingPrompt {
@@ -55,8 +61,32 @@ impl OutgoingPrompt {
         if text.is_empty() && files.is_empty() {
             None
         } else {
-            Some(Self { text, files })
+            Some(Self { id: new_message_id(), text, files, delivery: None })
         }
+    }
+
+    /// Set the delivery QML chose by name (`steer` / `queue`; serde is the
+    /// single source of the names). Empty means the server default; an
+    /// unknown name is logged and falls back to it.
+    pub fn with_delivery(mut self, name: &str) -> Self {
+        self.delivery = if name.is_empty() {
+            None
+        } else {
+            match serde_json::from_value::<Delivery>(serde_json::Value::String(name.to_string())) {
+                Ok(d) => Some(d),
+                Err(_) => {
+                    log::warn!("send_prompt: unknown delivery {name:?}; leaving it to the server");
+                    None
+                }
+            }
+        };
+        self
+    }
+
+    /// The same prompt under a fresh id, for sending it again as a new message
+    /// (e.g. into a new session).
+    pub fn resend(&self) -> Self {
+        Self { id: new_message_id(), ..self.clone() }
     }
 }
 
@@ -137,6 +167,9 @@ pub struct AppBridge {
     /// Pending forms from the model (JSON), written by the worker.
     #[allow(dead_code)]
     forms_shared: Arc<Mutex<String>>,
+    /// Pending input of the shown session (JSON), written by the worker.
+    #[allow(dead_code)]
+    inbox_shared: Arc<Mutex<String>>,
     /// JSON settings status (directory handling, etc.), written by the worker/backend.
     #[allow(dead_code)]
     settings_shared: Arc<Mutex<String>>,
@@ -160,11 +193,12 @@ pub struct AppBridge {
             .unwrap_or_default();
         QString::from(out)
     }),
-    /// QML: accept a prompt from the user.
-    send_prompt: qt_method!(fn send_prompt(&self, text: QString) {
+    /// QML: accept a prompt from the user. `delivery` is `steer`, `queue`
+    /// or empty (server default).
+    send_prompt: qt_method!(fn send_prompt(&self, text: QString, delivery: QString) {
         let t = text.to_string();
-        log::info!("QML send_prompt -> {t:?}");
-        if let Some(p) = OutgoingPrompt::from_qml(&t, "") {
+        log::info!("QML send_prompt -> {t:?} ({delivery})");
+        if let Some(p) = OutgoingPrompt::from_qml(&t, "").map(|p| p.with_delivery(&delivery.to_string())) {
             if let Ok(mut q) = self.outgoing_prompts.lock() {
                 q.push(p);
             }
@@ -172,11 +206,11 @@ pub struct AppBridge {
     }),
     /// QML: a prompt with attachments; `files_json` is a JSON array of
     /// absolute file paths. The text may be empty when files are attached.
-    send_prompt_files: qt_method!(fn send_prompt_files(&self, text: QString, files_json: QString) {
+    send_prompt_files: qt_method!(fn send_prompt_files(&self, text: QString, files_json: QString, delivery: QString) {
         let t = text.to_string();
         let f = files_json.to_string();
-        log::info!("QML send_prompt_files -> {t:?} files {f}");
-        if let Some(p) = OutgoingPrompt::from_qml(&t, &f) {
+        log::info!("QML send_prompt_files -> {t:?} files {f} ({delivery})");
+        if let Some(p) = OutgoingPrompt::from_qml(&t, &f).map(|p| p.with_delivery(&delivery.to_string())) {
             if let Ok(mut q) = self.outgoing_prompts.lock() {
                 q.push(p);
             }
@@ -279,12 +313,55 @@ pub struct AppBridge {
             self.push_command(Cmd::Summarize { id }.to_value());
         }
     }),
+    /// QML: switch a pending prompt of `session` to `delivery` (steer/queue).
+    set_pending_delivery: qt_method!(fn set_pending_delivery(&self, session: QString, id: QString, delivery: QString) {
+        let (session, id, name) = (session.to_string(), id.to_string(), delivery.to_string());
+        log::info!("QML set_pending_delivery {session:?} {id:?} {name:?}");
+        match serde_json::from_value::<Delivery>(serde_json::Value::String(name.clone())) {
+            Ok(delivery) if !session.is_empty() && !id.is_empty() => {
+                self.push_command(Cmd::SetDelivery { session, id, delivery }.to_value());
+            }
+            Ok(_) => log::warn!("set_pending_delivery: no session or id; ignored"),
+            Err(_) => log::warn!("set_pending_delivery: unknown delivery {name:?}"),
+        }
+    }),
+    /// QML: send a failed prompt again.
+    retry_pending: qt_method!(fn retry_pending(&self, id: QString) {
+        let id = id.to_string();
+        if !id.is_empty() {
+            self.push_command(Cmd::RetryPrompt { id }.to_value());
+        }
+    }),
+    /// QML: take a failed prompt back into the composer.
+    edit_pending: qt_method!(fn edit_pending(&self, id: QString) {
+        let id = id.to_string();
+        if !id.is_empty() {
+            self.push_command(Cmd::EditPrompt { id }.to_value());
+        }
+    }),
+    /// QML: cancel a pending prompt of `session`.
+    cancel_pending: qt_method!(fn cancel_pending(&self, session: QString, id: QString) {
+        let (session, id) = (session.to_string(), id.to_string());
+        log::info!("QML cancel_pending {session:?} {id:?}");
+        if !session.is_empty() && !id.is_empty() {
+            self.push_command(Cmd::CancelInbox { session, id }.to_value());
+        }
+    }),
     /// QML: abort execution in the session.
     abort_session: qt_method!(fn abort_session(&self, id: QString) {
         let id = id.to_string();
         log::info!("QML abort_session {id:?}");
         if !id.is_empty() {
-            self.push_command(Cmd::Abort { id }.to_value());
+            self.push_command(Cmd::Abort { id, resume: false }.to_value());
+        }
+    }),
+    /// QML: carry on with the steers a stop left waiting (an interrupt with
+    /// resume; nothing is running, so only the wake remains).
+    resume_session: qt_method!(fn resume_session(&self, id: QString) {
+        let id = id.to_string();
+        log::info!("QML resume_session {id:?}");
+        if !id.is_empty() {
+            self.push_command(Cmd::Abort { id, resume: true }.to_value());
         }
     }),
     /// QML: id of the current session (read-only, updated by the worker).
@@ -420,6 +497,13 @@ pub struct AppBridge {
     /// server's own shape: `{id, sessionID, title, fields:[…]}`.
     forms_json: qt_method!(fn forms_json(&self) -> QString {
         let v = self.forms_shared.lock().map(|s| s.clone()).unwrap_or_default();
+        QString::from(v)
+    }),
+    /// QML: prompts of the shown session not yet in its history, as JSON
+    /// `[{id, text, files, delivery, state, error}]` in display order
+    /// (`PendingInbox::qml_json`).
+    inbox_json: qt_method!(fn inbox_json(&self) -> QString {
+        let v = self.inbox_shared.lock().map(|s| s.clone()).unwrap_or_default();
         QString::from(v)
     }),
 
@@ -732,6 +816,11 @@ impl AppBridge {
         self.forms_shared.clone()
     }
 
+    /// Pending inbox handle for the worker.
+    pub fn inbox_handle(&self) -> Arc<Mutex<String>> {
+        self.inbox_shared.clone()
+    }
+
     /// Settings handle for the worker.
     pub fn settings_handle(&self) -> Arc<Mutex<String>> {
         self.settings_shared.clone()
@@ -953,27 +1042,4 @@ fn set_global_permission_policy(policy: &str) -> String {
         "restartRequired": true
     })
     .to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::OutgoingPrompt;
-
-    #[test]
-    fn outgoing_prompt_from_qml() {
-        assert_eq!(
-            OutgoingPrompt::from_qml("  hi  ", r#"["/home/u/a.png"]"#),
-            Some(OutgoingPrompt { text: "hi".into(), files: vec!["/home/u/a.png".into()] })
-        );
-        // Files alone are a valid prompt; bad entries and bad JSON are dropped.
-        assert_eq!(
-            OutgoingPrompt::from_qml("", r#"["/home/u/a.png", 5, ""]"#),
-            Some(OutgoingPrompt { text: String::new(), files: vec!["/home/u/a.png".into()] })
-        );
-        assert_eq!(
-            OutgoingPrompt::from_qml("text", "not json"),
-            Some(OutgoingPrompt { text: "text".into(), files: vec![] })
-        );
-        assert_eq!(OutgoingPrompt::from_qml("   ", "[]"), None);
-    }
 }

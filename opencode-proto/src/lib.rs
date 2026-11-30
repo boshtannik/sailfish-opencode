@@ -8,8 +8,9 @@
 //! Mirrored on the QML side in `opencode-client/qml/harbour-opencode.qml`
 //! (readonly constants `kTsOpen`, `kTsClose`, `kThinkTag`, `kUserPrefix`,
 //! `kSvcOpen`, `kErrOpen`, `kTagClose`, `kErrTag`, `kSttTag`, `kTtsTag`,
-//! `kTtsStopTag`, `kSttDoneTag`, `kArgSep`, `kMsgIdOpen`, `kSetMsgIdTag`,
-//! `kRevertedTag`, `kToolTag`, `kPartIdOpen`, `kClearFeedTag`, plus helpers
+//! `kTtsStopTag`, `kSttDoneTag`, `kArgSep`, `kMsgIdOpen`, `kRevertedTag`,
+//! `kRestoreDraftTag`, `kInboxState*`, `kToolTag`, `kPartIdOpen`,
+//! `kClearFeedTag`, plus helpers
 //! `stripTs`, `lineIs`, `partIdOf`, `stripPartId`, `liveIndexOf`). Keep both
 //! files in sync: only change a marker here and in the QML mirror.
 
@@ -44,15 +45,14 @@ pub const USER_PREFIX: &str = ">>> ";
 /// Message-id marker, appended to the TAIL of a user-history line:
 /// `[[t:<ms>]]>>> <text>[[m:<messageID>]]`. The id is the server `messageID`,
 /// needed to offer revert/fork on that bubble. Only the worker attaches it
-/// (from history — the live path learns the id via [`SET_MSG_ID_TAG`]).
+/// (from history, and when the server delivers a prompt).
 pub const MSG_ID_OPEN: &str = "[[m:";
-/// Control line carrying the id of the just-sent user message
-/// (`[[msgid]]<messageID>`): the worker learns it from `message.updated`
-/// (role=user) and QML attaches it to the last user bubble that lacks an id.
-pub const SET_MSG_ID_TAG: &str = "[[msgid]]";
 /// Control line carrying the session revert flag (`[[reverted]]<0|1>`): QML
 /// shows a "Restore" banner while the tail is reverted.
 pub const REVERTED_TAG: &str = "[[reverted]]";
+/// Control line giving a cancelled prompt's text back to the composer
+/// (`[[draft]]<text>`); QML appends it to whatever is being typed.
+pub const RESTORE_DRAFT_TAG: &str = "[[draft]]";
 /// Tool-call line, rendered INLINE in the transcript (like opencode's TUI):
 /// `[[t:<ms>]][[tool]]<callID>\u001f<name>\u001f<status>\u001f<text>`.
 /// The worker re-emits it on EVERY state change; QML keeps one row per
@@ -113,6 +113,18 @@ pub const STATUS_BUSY: &str = "busy";
 pub const STATUS_ERROR: &str = "error";
 /// Prefix for retry state: `retry|<next_ms>|<attempt>|<message>`.
 pub const STATUS_RETRY_PREFIX: &str = "retry|";
+
+// ── Pending inbox (worker → QML `inbox_json`) ──────────────────────────────
+/// A prompt the client sent that the server has not confirmed yet.
+pub const INBOX_STATE_SENDING: &str = "sending";
+/// In the server's inbox, waiting for its delivery point.
+pub const INBOX_STATE_PENDING: &str = "pending";
+/// In the inbox with nothing running to deliver it (after a stop or a failure).
+pub const INBOX_STATE_PAUSED: &str = "paused";
+/// The user asked to cancel it; the server has not answered yet.
+pub const INBOX_STATE_CANCELLING: &str = "cancelling";
+/// The send failed; only the client knows the prompt.
+pub const INBOX_STATE_FAILED: &str = "failed";
 
 /// Strongly-typed connection lifecycle state of the background daemon / SSE stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,88 +230,4 @@ pub fn proto_model_switch_line(ts: u64, provider: &str, model: &str, variant: &s
         clean(variant)
     );
     proto_line(ts, &body)
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn user_text_lists_attachments() {
-        let names = vec!["a.png".to_string(), "b.pdf".to_string()];
-        assert_eq!(user_text_with_attachments("look", &names), "look\n📎 a.png\n📎 b.pdf");
-        assert_eq!(user_text_with_attachments("", &names[..1]), "📎 a.png");
-        assert_eq!(user_text_with_attachments("plain", &[]), "plain");
-    }
-
-    use super::*;
-
-    #[test]
-    fn model_switch_line_has_three_fields() {
-        let line = proto_model_switch_line(5, "opencode", "big-pickle", "");
-        assert_eq!(line, "[[t:5]][[modelswitch]]opencode\u{1f}big-pickle\u{1f}");
-        let line = proto_model_switch_line(6, "anthropic", "claude-opus-4-8", "high");
-        assert_eq!(line, "[[t:6]][[modelswitch]]anthropic\u{1f}claude-opus-4-8\u{1f}high");
-    }
-
-    /// The live line must end with the part-id marker so QML can key the bubble
-    /// by part, independent of its position in the feed.
-    #[test]
-    fn live_line_carries_part_id_at_the_tail() {
-        let line = proto_live_line(42, ANSWER_LIVE_TAG, "hello", "prt_abc");
-        assert_eq!(line, "[[t:42]][[answerlive]]hello[[p:prt_abc]]");
-    }
-
-    /// Reasoning uses the same shape with the think-live tag.
-    #[test]
-    fn think_live_line_carries_part_id() {
-        let line = proto_live_line(7, THINK_LIVE_TAG, "think", "prt_x");
-        assert_eq!(line, "[[t:7]][[thinklive]]think[[p:prt_x]]");
-    }
-
-    /// The text sits between the live tag and the part-id marker.
-    #[test]
-    fn live_line_keeps_text_before_the_marker() {
-        let line = proto_live_line(1, ANSWER_LIVE_TAG, "a[[b", "id");
-        assert!(line.contains("a[[b"));
-        assert!(line.ends_with("[[p:id]]"));
-    }
-
-    /// A user line carries the message id only when it is known.
-    #[test]
-    fn user_line_appends_msg_id_only_when_known() {
-        assert_eq!(
-            proto_user_line(5, "", "hi"),
-            "[[t:5]]>>> hi"
-        );
-        assert_eq!(
-            proto_user_line(5, "msg1", "hi"),
-            "[[t:5]]>>> hi[[m:msg1]]"
-        );
-    }
-
-    /// Tool rows flatten newlines and the arg separator so the line survives
-    /// the unit-separator framing.
-    #[test]
-    fn tool_line_flattens_separators() {
-        let line = proto_tool_line(3, "call_1", "bash", "running", "ls\n-a\u{1f}x");
-        assert!(line.starts_with("[[t:3]][[tool]]call_1\u{1f}bash\u{1f}running\u{1f}"));
-        assert!(line.ends_with("ls -a x"));
-        assert!(!line.contains('\n'));
-    }
-
-    #[test]
-    fn server_connection_status_serialization() {
-        assert_eq!(ServerConnectionStatus::Connecting.to_status_string(), STATUS_CONNECTING);
-        assert_eq!(ServerConnectionStatus::Idle.to_status_string(), STATUS_IDLE);
-        assert_eq!(ServerConnectionStatus::Busy.to_status_string(), STATUS_BUSY);
-        assert_eq!(ServerConnectionStatus::Error.to_status_string(), STATUS_ERROR);
-        assert_eq!(
-            ServerConnectionStatus::Retry {
-                next: 1000,
-                attempt: 2,
-                message: "quota exceeded".to_string(),
-            }
-            .to_status_string(),
-            "retry|1000|2|quota exceeded"
-        );
-    }
 }

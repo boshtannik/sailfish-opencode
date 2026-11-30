@@ -12,7 +12,7 @@
 //!
 //! Type shape migration (message `type` union, `content[]`, compaction message,
 //! forms) is step 4; until then read methods return the unwrapped `data` as
-//! [`serde_json::Value`], so callers in `main.rs` compile unchanged.
+//! [`serde_json::Value`], so callers in `worker.rs` compile unchanged.
 
 use std::future::Future;
 
@@ -21,10 +21,11 @@ use reqwest::Client;
 
 use crate::types::v2::form::FormInfo;
 use crate::types::v2::permission::{PermissionReplyKind, PermissionRequest, SavedPermission};
-use crate::types::v2::EventEnvelope;
+use crate::types::v2::{Delivery, EventEnvelope, InboxItem};
 use crate::types::v2::keys as k;
 
-use super::api::OpenCodeApi;
+use super::api::{InboxUpdate, OpenCodeApi, PromptOptions};
+use super::wire::{self, active_credential_providers, fold_models_into_providers, inbox_update_outcome, inbox_url, interrupt_url, parse_form_list, parse_inbox_list, parse_permission_list, parse_saved_permission_list, prompt_body, urlencode};
 
 /// v2 protocol adapter. Cheap to clone (shared `reqwest` pool), so a
 /// background task can hold a copy.
@@ -64,16 +65,9 @@ impl V2Adapter {
         }
     }
 
-    /// Unwrap a `{data: T}` (or `{location, data}`) envelope into its `data`.
-    /// v2 wraps every payload; a bare value is returned as-is so the helper
-    /// stays usable for the handful of endpoints that answer unenveloped.
-    fn unwrap_data(mut v: serde_json::Value) -> serde_json::Value {
-        if let Some(map) = v.as_object_mut() {
-            if map.contains_key(k::DATA) {
-                return map.remove(k::DATA).unwrap_or(serde_json::Value::Null);
-            }
-        }
-        v
+    /// See [`wire::unwrap_data`].
+    fn unwrap_data(v: serde_json::Value) -> serde_json::Value {
+        wire::unwrap_data(v)
     }
 
     /// POST with no body, expecting `204 No Content`.
@@ -579,12 +573,10 @@ impl OpenCodeApi for V2Adapter {
         }
     }
 
-    /// POST /api/session/{id}/prompt `{prompt: {text*, agents?}}` →
-    /// `{data: Inbox.User}`. The request body nests the prompt under a `prompt`
-    /// key (the bundled opencode 1.19.0 rejects a flat `{text}` with
-    /// `Missing key at ["prompt"]`), and v2 `agents` is an array of
-    /// `Prompt.AgentAttachment` objects (`{name}`), not bare name strings —
-    /// sending `["build"]` is rejected with 400. The response's `data.id` is
+    /// POST /api/session/{id}/prompt `{text*, files?, agents?, id?, delivery?}`
+    /// → `{data: Inbox.User}` (body: see [`prompt_body`]). v2 `agents` is an
+    /// array of `Prompt.AgentAttachment` objects (`{name}`), not bare name
+    /// strings — sending `["build"]` is rejected with 400. The response's `data.id` is
     /// the user-message ID the server assigned (same value it later stores as
     /// the user `MessageInfo.id`), so the caller gets revert/fork id without
     /// waiting for an SSE event.
@@ -594,18 +586,11 @@ impl OpenCodeApi for V2Adapter {
         text: &str,
         files: &[String],
         agent: Option<String>,
+        opts: &PromptOptions,
     ) -> impl Future<Output = Result<Option<String>, String>> + Send {
-        let attachments = file_attachments(files);
+        let body = prompt_body(text, files, agent, opts);
         async move {
             let url = format!("{}/api/session/{}/prompt", self.base, session_id);
-            let mut body = serde_json::Map::new();
-            body.insert(k::TEXT.into(), serde_json::Value::String(text.to_string()));
-            if !attachments.is_empty() {
-                body.insert(k::FILES.into(), serde_json::Value::Array(attachments));
-            }
-            if let Some(a) = agent {
-                body.insert(k::AGENTS.into(), serde_json::json!([{ k::NAME: a }]));
-            }
             let resp = self
                 .authed(self.http.post(&url).json(&body))
                 .send()
@@ -622,10 +607,10 @@ impl OpenCodeApi for V2Adapter {
         }
     }
 
-    /// POST /api/session/{id}/interrupt → `{interrupted: bool}`.
-    fn abort(&self, session_id: &str) -> impl Future<Output = Result<bool, String>> + Send {
+    /// POST /api/session/{id}/interrupt[?resume=true] → `{interrupted: bool}`.
+    fn abort(&self, session_id: &str, resume: bool) -> impl Future<Output = Result<bool, String>> + Send {
         async move {
-            let url = format!("{}/api/session/{}/interrupt", self.base, session_id);
+            let url = interrupt_url(&self.base, session_id, resume);
             let resp = self
                 .authed(self.http.post(&url))
                 .send()
@@ -636,6 +621,58 @@ impl OpenCodeApi for V2Adapter {
             }
             let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
             Ok(v.get(k::INTERRUPTED).and_then(|b| b.as_bool()).unwrap_or(false))
+        }
+    }
+
+    /// GET /api/session/{id}/inbox → `{data: [Inbox.Info]}`.
+    fn inbox(&self, session_id: &str) -> impl Future<Output = Result<Vec<InboxItem>, String>> + Send {
+        async move {
+            let url = inbox_url(&self.base, session_id, None);
+            let resp = self
+                .authed(self.http.get(&url))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status()));
+            }
+            let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+            parse_inbox_list(v)
+        }
+    }
+
+    /// DELETE /api/session/{id}/inbox/{inboxID} → 204.
+    fn cancel_inbox(&self, session_id: &str, inbox_id: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async move {
+            let url = inbox_url(&self.base, session_id, Some(inbox_id));
+            let resp = self
+                .authed(self.http.delete(&url))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status()));
+            }
+            Ok(())
+        }
+    }
+
+    /// PATCH /api/session/{id}/inbox/{inboxID} `{delivery}` → 204 | 409.
+    fn update_inbox(
+        &self,
+        session_id: &str,
+        inbox_id: &str,
+        delivery: Delivery,
+    ) -> impl Future<Output = Result<InboxUpdate, String>> + Send {
+        async move {
+            let url = inbox_url(&self.base, session_id, Some(inbox_id));
+            let body = serde_json::json!({ k::DELIVERY: delivery });
+            let resp = self
+                .authed(self.http.patch(&url).json(&body))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            inbox_update_outcome(resp.status().as_u16())
         }
     }
 
@@ -901,358 +938,5 @@ impl OpenCodeApi for V2Adapter {
             let sse = crate::event::sse::SseClient::new(self.base.clone(), self.auth.clone());
             sse.stream().await
         }
-    }
-}
-
-/// Parse a form list payload (`{data:[Form.Info]}`) into typed forms.
-///
-/// A malformed entry is skipped: one bad form must not hide the others.
-/// `None` means the payload was not a list at all (the caller keeps the queue
-/// as it is).
-fn parse_form_list(v: serde_json::Value) -> Option<Vec<FormInfo>> {
-    let data = V2Adapter::unwrap_data(v);
-    let arr = data.as_array()?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        match serde_json::from_value::<FormInfo>(item.clone()) {
-            Ok(f) => out.push(f),
-            Err(e) => log::warn!("form: не удалось разобрать форму: {e}"),
-        }
-    }
-    Some(out)
-}
-
-/// Parse a permission list (`{data:[Permission.Request]}`).
-fn parse_permission_list(v: serde_json::Value) -> Option<Vec<PermissionRequest>> {
-    let data = V2Adapter::unwrap_data(v);
-    let arr = data.as_array()?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        match serde_json::from_value::<PermissionRequest>(item.clone()) {
-            Ok(p) => out.push(p),
-            Err(e) => log::warn!("permission: не удалось разобрать запрос: {e}"),
-        }
-    }
-    Some(out)
-}
-
-/// Parse the saved ("always allow") rules (`{data:[PermissionSaved.Info]}`).
-fn parse_saved_permission_list(v: serde_json::Value) -> Option<Vec<SavedPermission>> {
-    let data = V2Adapter::unwrap_data(v);
-    let arr = data.as_array()?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        match serde_json::from_value::<SavedPermission>(item.clone()) {
-            Ok(p) => out.push(p),
-            Err(e) => log::warn!("permission: не удалось разобрать сохранённое правило: {e}"),
-        }
-    }
-    Some(out)
-}
-
-/// Provider ids with an active credential, from a `/api/credential` response
-/// (`{data:[{integrationID, active}]}`), deduplicated in first-seen order.
-/// Free so it can be unit-tested without an HTTP server.
-fn active_credential_providers(v: &serde_json::Value) -> Vec<String> {
-    let empty = Vec::new();
-    let mut out: Vec<String> = Vec::new();
-    for c in v[k::DATA].as_array().unwrap_or(&empty) {
-        if !c[k::ACTIVE].as_bool().unwrap_or(false) {
-            continue;
-        }
-        if let Some(id) = c[k::INTEGRATION_ID].as_str() {
-            if !id.is_empty() && !out.iter().any(|o| o == id) {
-                out.push(id.to_string());
-            }
-        }
-    }
-    out
-}
-
-/// Percent-encode a URL component (the form cancel reason, a provider id).
-fn urlencode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-/// Build the v1-shaped provider catalog (`{providers:[{id, name, models}]}`)
-/// from a v2 `/api/model` response (`{location, data:[{id, providerID, name}]}`).
-///
-/// Models are grouped by `providerID` (providers in first-seen order, models
-/// within a provider sorted by id via the `BTreeMap`); each model carries the
-/// `name` and the ids of its reasoning `variants`, which `refresh_models` reads. A model without `id`/`providerID`
-/// is skipped. Kept free so it can be unit-tested without an HTTP server.
-/// Prompt `files` entries for local paths: `{uri: "file://…", name}`. The
-/// server reads each file, detects its type and inlines it for the model.
-/// A path that is not absolute cannot become a file uri and is skipped.
-fn file_attachments(paths: &[String]) -> Vec<serde_json::Value> {
-    paths
-        .iter()
-        .filter_map(|p| match reqwest::Url::from_file_path(p) {
-            Ok(uri) => {
-                let name = std::path::Path::new(p)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| p.clone());
-                Some(serde_json::json!({ k::URI: uri.as_str(), k::NAME: name }))
-            }
-            Err(()) => {
-                log::warn!("prompt attachment {p:?} is not an absolute path; not sent");
-                None
-            }
-        })
-        .collect()
-}
-
-fn fold_models_into_providers(v: &serde_json::Value) -> serde_json::Value {
-    let empty = Vec::new();
-    let models = v[k::DATA].as_array().unwrap_or(&empty);
-    let mut order: Vec<String> = Vec::new();
-    let mut by_provider: std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>> =
-        std::collections::BTreeMap::new();
-    for m in models {
-        let pid = m[k::PROVIDER_ID].as_str().unwrap_or("");
-        let id = m[k::ID].as_str().unwrap_or("");
-        if pid.is_empty() || id.is_empty() {
-            continue;
-        }
-        if !by_provider.contains_key(pid) {
-            order.push(pid.to_string());
-            by_provider.insert(pid.to_string(), serde_json::Map::new());
-        }
-        let name = m[k::NAME].as_str().unwrap_or(id);
-        // Reasoning/effort presets, by id only (the settings stay server-side).
-        let variants: Vec<serde_json::Value> = m[k::VARIANTS]
-            .as_array()
-            .map(|vs| {
-                vs.iter()
-                    .filter_map(|v| v[k::ID].as_str())
-                    .map(|v| serde_json::Value::String(v.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        // Input kinds the model reads (`text`, `image`, `pdf`, …): the chat
-        // offers attachments only for models that read images or PDFs.
-        let inputs = m[k::CAPABILITIES][k::INPUT]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if let Some(ms) = by_provider.get_mut(pid) {
-            ms.insert(
-                id.to_string(),
-                serde_json::json!({ k::NAME: name, k::VARIANTS: variants, k::INPUTS: inputs }),
-            );
-        }
-    }
-    let providers: Vec<serde_json::Value> = order
-        .iter()
-        .map(|pid| {
-            let models = by_provider
-                .remove(pid)
-                .map(serde_json::Value::Object)
-                .unwrap_or_else(|| serde_json::json!({}));
-            serde_json::json!({ k::ID: pid, k::NAME: pid, k::MODELS: models })
-        })
-        .collect();
-    serde_json::json!({ k::PROVIDERS: providers })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    /// The server's pending permission list (`{location, data:[Permission.Request]}`).
-    #[test]
-    fn permission_list_parses_requests() {
-        let v = serde_json::json!({
-            "location": "/home/user/proj",
-            "data": [{
-                "id": "per_1",
-                "sessionID": "ses1",
-                "action": "bash",
-                "resources": ["ls -la"],
-                "save": ["bash"],
-                "message": "Run `ls -la`?",
-                "source": { "type": "tool", "messageID": "msg_1", "id": "call_1" }
-            }]
-        });
-        let list = parse_permission_list(v).expect("the list is parsed");
-        assert_eq!(list.len(), 1);
-        let p = &list[0];
-        assert_eq!(p.id, "per_1");
-        assert_eq!(p.session_id, "ses1");
-        assert_eq!(p.action, "bash");
-        assert_eq!(p.resources, vec!["ls -la".to_string()]);
-        assert_eq!(p.save, Some(vec!["bash".to_string()]));
-        assert_eq!(p.message.as_deref(), Some("Run `ls -la`?"));
-        let src = p.source.as_ref().expect("the source is parsed");
-        assert_eq!(src.kind, "tool");
-        assert_eq!(src.message_id, "msg_1");
-        assert_eq!(src.id, "call_1");
-    }
-
-    /// A broken item does not break the whole list (the server may send a
-    /// shape we do not know yet) — the good ones are still shown.
-    #[test]
-    fn permission_list_skips_broken_items() {
-        let v = serde_json::json!({
-            "data": [
-                { "id": "per_1", "sessionID": "ses1", "action": "bash", "resources": [] },
-                { "unexpected": true }
-            ]
-        });
-        let list = parse_permission_list(v).expect("the list is parsed");
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].id, "per_1");
-    }
-
-    /// The saved rules (`{data:[PermissionSaved.Info]}`).
-    #[test]
-    fn saved_permission_list_parses() {
-        let v = serde_json::json!({
-            "data": [{
-                "id": "saved_1",
-                "projectID": "prj_1",
-                "action": "bash",
-                "resource": "ls",
-                "time": { "created": 1.0, "updated": 2.0 }
-            }]
-        });
-        let list = parse_saved_permission_list(v).expect("the list is parsed");
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].id, "saved_1");
-        assert_eq!(list[0].project_id, "prj_1");
-        assert_eq!(list[0].action, "bash");
-        assert_eq!(list[0].resource, "ls");
-        let t = list[0].time.as_ref().expect("the time is parsed");
-        assert_eq!(t.created, 1.0);
-        assert_eq!(t.updated, 2.0);
-    }
-
-    /// `/api/credential` → providers with an *active* credential, each once
-    /// (shape captured from opencode 2.1.4 after `connect/key` for anthropic).
-    #[test]
-    fn active_credentials_list_providers() {
-        let v = json!({
-            "data": [
-                { "id": "cred_1", "integrationID": "anthropic", "label": "Claude", "active": true },
-                { "id": "cred_2", "integrationID": "anthropic", "label": "old", "active": true },
-                { "id": "cred_3", "integrationID": "openai", "label": "off", "active": false },
-                { "id": "cred_4", "integrationID": "opencode", "active": true },
-                { "id": "cred_5", "active": true }
-            ]
-        });
-        assert_eq!(
-            active_credential_providers(&v),
-            vec!["anthropic".to_string(), "opencode".to_string()]
-        );
-        assert!(active_credential_providers(&json!({})).is_empty());
-    }
-
-    #[test]
-    fn fold_models_groups_by_provider() {
-        let v = json!({
-            "location": { "directory": "/tmp" },
-            "data": [
-                { "id": "b-model", "providerID": "opencode", "name": "B" },
-                { "id": "a-model", "providerID": "opencode", "name": "A" },
-                { "id": "x", "providerID": "other", "name": "X" }
-            ]
-        });
-        let out = fold_models_into_providers(&v);
-        let provs = out["providers"].as_array().expect("providers array");
-        assert_eq!(provs.len(), 2);
-        assert_eq!(provs[0]["id"], "opencode");
-        assert_eq!(provs[1]["id"], "other");
-        // v1 consumes `{id: {name}}`; models sorted by id.
-        let opencode = provs[0]["models"].as_object().unwrap();
-        let keys: Vec<&String> = opencode.keys().collect();
-        assert_eq!(keys, vec!["a-model", "b-model"]);
-        assert_eq!(opencode["a-model"]["name"], "A");
-    }
-
-    /// Variant ids are carried per model (shape of opencode 2.1.4's
-    /// `claude-haiku-5-5`); a model without `variants` gets an empty list.
-    #[test]
-    fn fold_models_keeps_variant_ids() {
-        let v = json!({ "data": [
-            { "id": "claude-haiku-5-5", "providerID": "anthropic", "name": "Claude Haiku 5.5",
-              "variants": [
-                { "id": "none", "settings": { "thinking": { "type": "disabled" } } },
-                { "id": "low", "settings": { "effort": "low" } },
-                { "settings": {} }
-              ] },
-            { "id": "big-pickle", "providerID": "opencode", "name": "Big Pickle" }
-        ] });
-        let out = fold_models_into_providers(&v);
-        let provs = out["providers"].as_array().unwrap();
-        assert_eq!(
-            provs[0]["models"]["claude-haiku-5-5"]["variants"],
-            json!(["none", "low"])
-        );
-        assert_eq!(provs[1]["models"]["big-pickle"]["variants"], json!([]));
-    }
-
-    /// Local paths become `file://` uris (spaces percent-encoded) with the
-    /// file name; relative paths are dropped.
-    #[test]
-    fn file_attachments_build_file_uris() {
-        let out = file_attachments(&[
-            "/home/defaultuser/Pictures/my photo.jpg".to_string(),
-            "relative.png".to_string(),
-        ]);
-        assert_eq!(
-            out,
-            vec![json!({ "uri": "file:///home/defaultuser/Pictures/my%20photo.jpg",
-                         "name": "my photo.jpg" })]
-        );
-    }
-
-    /// `capabilities.input` reaches the model list as `inputs`.
-    #[test]
-    fn fold_models_keeps_input_kinds() {
-        let v = json!({ "data": [
-            { "id": "claude-haiku-5-5", "providerID": "anthropic", "name": "Claude Haiku 5.5",
-              "capabilities": { "tools": true, "input": ["text", "image", "pdf"], "output": ["text"] } },
-            { "id": "big-pickle", "providerID": "opencode", "name": "Big Pickle" }
-        ] });
-        let out = fold_models_into_providers(&v);
-        let provs = out["providers"].as_array().unwrap();
-        assert_eq!(
-            provs[0]["models"]["claude-haiku-5-5"]["inputs"],
-            json!(["text", "image", "pdf"])
-        );
-        assert_eq!(provs[1]["models"]["big-pickle"]["inputs"], json!([]));
-    }
-
-    #[test]
-    fn fold_models_skips_incomplete_entries() {
-        let v = json!({ "data": [
-            { "id": "", "providerID": "opencode", "name": "n" },
-            { "id": "m", "providerID": "", "name": "n" },
-            { "id": "ok", "providerID": "p" }
-        ] });
-        let out = fold_models_into_providers(&v);
-        let provs = out["providers"].as_array().unwrap();
-        assert_eq!(provs.len(), 1);
-        let models = provs[0]["models"].as_object().unwrap();
-        assert!(models.contains_key("ok"));
-        // Missing `name` falls back to the id.
-        assert_eq!(models["ok"]["name"], "ok");
-    }
-
-    #[test]
-    fn fold_models_handles_empty_catalog() {
-        let out = fold_models_into_providers(&json!({ "data": [] }));
-        assert_eq!(out["providers"].as_array().unwrap().len(), 0);
     }
 }

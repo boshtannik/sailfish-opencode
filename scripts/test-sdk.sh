@@ -46,8 +46,10 @@ chmod 777 "$CACHE" "$CACHE/cargo" 2>/dev/null || true
   cd opencode-client
   export CARGO_TARGET_DIR=/home/mersdk/cargo-cache/cargo/debug
   # QMAKE нужен build.rs qmetaobject (версия Qt), как в rpm/*.spec %build.
+  # --tests: the unit tests of the library and the binary, and the
+  # integration tests in opencode-client/tests.
   sb2 -t SailfishOS-5.1.0.11-aarch64 -- \
     env QMAKE=/usr/lib64/qt5/bin/qmake SB2_RUST_TARGET_TRIPLE=aarch64-unknown-linux-gnu \
-    cargo test --lib -j 1 "$@" 2>&1 \
+    cargo test --tests -j 1 "$@" 2>&1 \
     | grep -vE "^warning|^[[:space:]]+\||^[[:space:]]+=|^[[:space:]]+-->|^[[:space:]]*$|note:|^Messages|^ \(WARNING\)"
 ' _ "$@"

@@ -81,6 +81,82 @@
         <source>Marked files can&apos;t be read by this model and won&apos;t be sent</source>
         <translation>Отмеченные файлы эта модель прочитать не может, они не будут отправлены</translation>
     </message>
+    <message>
+        <source>Sending…</source>
+        <translation>Отправка…</translation>
+    </message>
+    <message>
+        <source>Paused · hold to send or cancel</source>
+        <translation>Приостановлено · удерживайте, чтобы отправить или отменить</translation>
+    </message>
+    <message>
+        <source>Cancelling…</source>
+        <translation>Отмена…</translation>
+    </message>
+    <message>
+        <source>Not sent: %1</source>
+        <translation>Не отправлено: %1</translation>
+    </message>
+    <message>
+        <source>Queue · when the agent finishes</source>
+        <translation>Очередь · когда агент закончит</translation>
+    </message>
+    <message>
+        <source>Steer · at the agent&apos;s next step</source>
+        <translation>Корректировка · на следующем шаге агента</translation>
+    </message>
+    <message>
+        <source>Steer · waiting while the server retries</source>
+        <translation>Корректировка · ждёт, пока сервер повторяет попытку</translation>
+    </message>
+    <message>
+        <source>Steer · waiting for your answer</source>
+        <translation>Корректировка · ждёт вашего ответа</translation>
+    </message>
+    <message>
+        <source>Queue a follow-up…</source>
+        <translation>Добавить в очередь…</translation>
+    </message>
+    <message>
+        <source>Steer the agent…</source>
+        <translation>Скорректировать агента…</translation>
+    </message>
+    <message>
+        <source>Queue instead</source>
+        <translation>Лучше в очередь</translation>
+    </message>
+    <message>
+        <source>Steer instead</source>
+        <translation>Лучше скорректировать</translation>
+    </message>
+    <message>
+        <source>Stop the agent</source>
+        <translation>Остановить агента</translation>
+    </message>
+    <message>
+        <source>Unsent steers: %1</source>
+        <translation>Неотправленные корректировки: %1</translation>
+    </message>
+    <message>
+        <source>Send</source>
+        <translation>Отправить</translation>
+    </message>
+    <message>
+        <source>Discard</source>
+        <translation>Отбросить</translation>
+    </message>
+    <message>
+        <source>Retry</source>
+        <translation>Повторить</translation>
+    </message>
+    <message>
+        <source>Send now</source>
+        <translation>Отправить сейчас</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Отменить</translation>
+    </message>
 </context>
 <context>
     <name>GlobalSettingsPage</name>
@@ -466,6 +542,38 @@ voice answers (Settings → Voice models).</source>
     <message>
         <source>Message buttons and the input bar (mic, attach, send)</source>
         <translation>Кнопки сообщений и панель ввода (микрофон, вложение, отправка)</translation>
+    </message>
+    <message>
+        <source>While the agent works</source>
+        <translation>Пока агент работает</translation>
+    </message>
+    <message>
+        <source>Keep the input open</source>
+        <translation>Не блокировать ввод</translation>
+    </message>
+    <message>
+        <source>Write and send messages while the agent is working. When this is off, the input is locked until it finishes.</source>
+        <translation>Пишите и отправляйте сообщения, пока агент работает. Если выключено, ввод заблокирован, пока агент не закончит.</translation>
+    </message>
+    <message>
+        <source>Delivery</source>
+        <translation>Доставка</translation>
+    </message>
+    <message>
+        <source>Your message waits until the agent has finished, then goes out as a new prompt. Hold the send button to steer with a single message instead.</source>
+        <translation>Сообщение ждёт, пока агент закончит, и затем уходит как новый запрос. Удерживайте кнопку отправки, чтобы отправить одно сообщение корректировкой.</translation>
+    </message>
+    <message>
+        <source>The agent reads your message after its current step and can change course. Hold the send button to queue a single message instead.</source>
+        <translation>Агент прочтёт сообщение после текущего шага и может изменить курс. Удерживайте кнопку отправки, чтобы поставить одно сообщение в очередь.</translation>
+    </message>
+    <message>
+        <source>Steer</source>
+        <translation>Корректировка</translation>
+    </message>
+    <message>
+        <source>Queue</source>
+        <translation>Очередь</translation>
     </message>
 </context>
 <context>

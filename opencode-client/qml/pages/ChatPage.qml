@@ -10,6 +10,25 @@ Item {
     property var appWindow
 
     readonly property bool busy: appWindow.statusBase(appWindow.statusText) === "busy"
+    // The agent works and the user may still send (Settings → Input & Voice).
+    readonly property bool steerable: busy && appWindow.sendWhileBusy
+    // What a send does now, and the other choice offered on long-press.
+    readonly property string deliveryNow: steerable ? appWindow.busyDelivery : ""
+    readonly property string altDelivery: appWindow.busyDelivery === appWindow.kDeliveryQueue
+                                          ? appWindow.kDeliverySteer : appWindow.kDeliveryQueue
+    // One button slot right of the field: send when there is something to
+    // send, stop otherwise. In voice mode the field is hidden, so it is stop.
+    readonly property bool hasDraft: (input.visible && input.text.length > 0) || sendableAttachments > 0
+    readonly property bool slotShowsSend: !busy || (steerable && hasDraft)
+                                          || (!appWindow.sendWhileBusy && retryInfo !== null)
+    // The slot just flipped: ignore taps for a moment, so the second tap of
+    // a double tap on send cannot land on the stop that replaced it.
+    onSlotShowsSendChanged: slotGuard.restart()
+    onSteerableChanged: if (!steerable) sendMenu.visible = false
+    Timer {
+        id: slotGuard
+        interval: 500
+    }
     // Attached files the current model can read (they make Send usable even
     // with an empty text field).
     readonly property int sendableAttachments: appWindow.attachments.filter(appWindow.attachmentSupported).length
@@ -282,12 +301,17 @@ Item {
             top: compactionBanner.visible ? compactionBanner.bottom : (retryBanner.visible ? retryBanner.bottom : header.bottom)
             left: parent.left
             right: parent.right
-            bottom: revertStrip.visible ? revertStrip.top : attachStrip.top
+            bottom: pausedStrip.visible ? pausedStrip.top
+                                        : (revertStrip.visible ? revertStrip.top : attachStrip.top)
         }
         model: appWindow.chatModel
         clip: true
         spacing: Theme.paddingSmall
         delegate: messageDelegate
+        // Prompts sent but not yet delivered sit after the live output: the
+        // answer still streaming is appended to the chat, so a pending prompt
+        // placed inside it would end up above text that is still arriving.
+        footer: pendingFooter
         // Follow new messages only while the user is at the bottom. If they
         // scrolled up to read history, the feed keeps growing below without
         // yanking the view. `stickBottom` is re-evaluated on every user scroll
@@ -576,6 +600,185 @@ Item {
                         appWindow.mockServerError("APIError429")
                         appWindow.mockServerError("UnknownError")
                         mockErrPanel.visible = false
+                    }
+                }
+            }
+        }
+    }
+
+    // A steer reaches the agent only at a step boundary: a server retry, or
+    // a permission or form request of this session waiting for the user,
+    // holds the step, so the caption says what it waits for.
+    readonly property bool waitingForAnswer: {
+        var cid = appWindow.currentSessionId
+        var perm = appWindow.currentPermission
+        if (perm && perm.sessionID === cid)
+            return true
+        var forms = appWindow.pendingForms || []
+        for (var i = 0; i < forms.length; i++) {
+            if (forms[i].sessionID === cid)
+                return true
+        }
+        return false
+    }
+
+    // Caption under a pending prompt: what will happen to it.
+    function pendingCaption(p) {
+        if (p.state === appWindow.kInboxStatePending && p.delivery === appWindow.kDeliverySteer) {
+            if (chatPage.retryInfo !== null)
+                return qsTr("Steer · waiting while the server retries")
+            if (chatPage.waitingForAnswer)
+                return qsTr("Steer · waiting for your answer")
+        }
+        switch (p.state) {
+        case appWindow.kInboxStateSending:    return qsTr("Sending…")
+        case appWindow.kInboxStatePaused:     return qsTr("Paused · hold to send or cancel")
+        case appWindow.kInboxStateCancelling: return qsTr("Cancelling…")
+        case appWindow.kInboxStateFailed:     return qsTr("Not sent: %1").arg(p.error || "")
+        case appWindow.kInboxStatePending:
+        default:
+            return p.delivery === appWindow.kDeliveryQueue
+                   ? qsTr("Queue · when the agent finishes")
+                   : qsTr("Steer · at the agent's next step")
+        }
+    }
+
+    Component {
+        id: pendingFooter
+        Column {
+            id: pendingColumn
+            // The id of the bubble whose menu is open. It lives here, not in
+            // the delegate: every inbox change hands the Repeater a new
+            // array, which rebuilds the delegates and would close the menu.
+            property string menuFor: ""
+            width: chatList.width
+            topPadding: appWindow.pendingInbox.length > 0 ? Theme.paddingSmall : 0
+            spacing: Theme.paddingSmall
+            Repeater {
+                model: appWindow.pendingInbox
+                delegate: Item {
+                    id: pending
+                    readonly property var p: modelData
+                    readonly property bool failed: p.state === appWindow.kInboxStateFailed
+                    readonly property bool paused: p.state === appWindow.kInboxStatePaused
+                    // Pending or paused prompts can be changed or cancelled
+                    // (long-press); a failed one shows Retry / Edit at once.
+                    readonly property bool actionable: paused || p.state === appWindow.kInboxStatePending
+                    readonly property bool menuOpen: actionable && pendingColumn.menuFor === p.id
+                    function setMenu(open) { pendingColumn.menuFor = open ? p.id : "" }
+                    width: chatList.width
+                    height: pendingBubble.height
+
+                    MouseArea {
+                        anchors.fill: pendingBubble
+                        enabled: pending.actionable
+                        onPressAndHold: {
+                            appWindow.pttHaptic()
+                            pending.setMenu(!pending.menuOpen)
+                        }
+                    }
+
+                    Rectangle {
+                        id: pendingBubble
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.horizontalPageMargin
+                        width: chatList.width - 2 * Theme.horizontalPageMargin
+                        height: pendingCol.height + 2 * Theme.paddingSmall
+                        radius: Theme.paddingMedium
+                        color: "transparent"
+                        // Dimmed user bubble: same place and shape as the line
+                        // it becomes on delivery, visibly not there yet. Only
+                        // the background is dimmed, so the buttons stay legible.
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            color: pending.failed ? Qt.rgba(0.85, 0.15, 0.15, 0.18)
+                                                  : chatPage.dimColor(Theme.highlightColor, 0.80)
+                            opacity: pending.failed ? 1.0 : 0.55
+                        }
+
+                        Column {
+                            id: pendingCol
+                            x: Theme.paddingMedium
+                            y: Theme.paddingSmall
+                            width: parent.width - 2 * Theme.paddingMedium
+                            spacing: Theme.paddingSmall / 2
+                            Label {
+                                width: parent.width
+                                visible: text !== ""
+                                text: pending.p.text
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                font.pixelSize: appWindow.fs(Theme.fontSizeMedium)
+                            }
+                            Repeater {
+                                model: pending.p.files
+                                Label {
+                                    width: pendingCol.width
+                                    text: appWindow.kAttachmentPrefix + modelData
+                                    truncationMode: TruncationMode.Fade
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+                                    color: Theme.secondaryColor
+                                }
+                            }
+                            Label {
+                                width: parent.width
+                                text: chatPage.pendingCaption(pending.p)
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+                                font.italic: true
+                                color: Theme.secondaryHighlightColor
+                            }
+                            Flow {
+                                width: parent.width
+                                visible: pending.failed || pending.menuOpen
+                                spacing: Theme.paddingSmall
+                                Button {
+                                    visible: pending.failed
+                                    height: Theme.itemSizeExtraSmall
+                                    text: qsTr("Retry")
+                                    onClicked: appWindow.retryPending(pending.p.id)
+                                }
+                                Button {
+                                    visible: pending.failed
+                                    height: Theme.itemSizeExtraSmall
+                                    text: qsTr("Edit")
+                                    onClicked: appWindow.editPending(pending.p.id)
+                                }
+                                Button {
+                                    visible: pending.menuOpen && pending.paused
+                                    height: Theme.itemSizeExtraSmall
+                                    text: qsTr("Send now")
+                                    onClicked: {
+                                        pending.setMenu(false)
+                                        appWindow.sendPendingNow(pending.p)
+                                    }
+                                }
+                                Button {
+                                    visible: pending.menuOpen && !pending.paused
+                                    height: Theme.itemSizeExtraSmall
+                                    text: pending.p.delivery === appWindow.kDeliveryQueue
+                                          ? qsTr("Steer instead") : qsTr("Queue instead")
+                                    onClicked: {
+                                        pending.setMenu(false)
+                                        appWindow.setPendingDelivery(pending.p.id,
+                                            pending.p.delivery === appWindow.kDeliveryQueue
+                                            ? appWindow.kDeliverySteer : appWindow.kDeliveryQueue)
+                                    }
+                                }
+                                Button {
+                                    visible: pending.menuOpen
+                                    height: Theme.itemSizeExtraSmall
+                                    text: qsTr("Cancel")
+                                    onClicked: {
+                                        pending.setMenu(false)
+                                        appWindow.cancelPending(pending.p.id)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1645,6 +1848,77 @@ Item {
         }
     }
 
+    // Steers a stop (or a failed run) left waiting: nothing will deliver them
+    // until the session is woken. Stop itself stopped at once; here the user
+    // decides afterwards. Send resumes with them, Discard cancels them and
+    // gives their text back.
+    Item {
+        id: pausedStrip
+        readonly property var steers: appWindow.pendingInbox.filter(function(p) {
+            return p.delivery === appWindow.kDeliverySteer && p.state === appWindow.kInboxStatePaused
+        })
+        visible: !chatPage.busy && steers.length > 0
+        height: visible ? Theme.itemSizeSmall : 0
+        anchors {
+            left: parent.left
+            right: parent.right
+            bottom: revertStrip.visible ? revertStrip.top : attachStrip.top
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.rgba(Theme.highlightColor, 0.15)
+        }
+
+        Label {
+            anchors {
+                left: parent.left
+                leftMargin: Theme.horizontalPageMargin
+                right: pausedButtons.left
+                rightMargin: Theme.paddingMedium
+                verticalCenter: parent.verticalCenter
+            }
+            text: qsTr("Unsent steers: %1").arg(pausedStrip.steers.length)
+            truncationMode: TruncationMode.Fade
+            font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+            color: Theme.secondaryColor
+        }
+
+        Row {
+            id: pausedButtons
+            anchors {
+                right: parent.right
+                rightMargin: Theme.horizontalPageMargin
+                verticalCenter: parent.verticalCenter
+            }
+            spacing: Theme.paddingSmall
+            Button {
+                height: Theme.itemSizeExtraSmall
+                text: qsTr("Send")
+                onClicked: appWindow.resumeSession()
+            }
+            Button {
+                height: Theme.itemSizeExtraSmall
+                text: qsTr("Discard")
+                onClicked: {
+                    var ids = pausedStrip.steers.map(function(p) { return p.id })
+                    for (var i = 0; i < ids.length; i++)
+                        appWindow.cancelPending(ids[i])
+                }
+            }
+        }
+
+        Rectangle {
+            anchors {
+                left: parent.left
+                right: parent.right
+                top: parent.top
+            }
+            height: 1
+            color: Theme.rgba(Theme.primaryColor, 0.15)
+        }
+    }
+
     Item {
         id: inputPanel
         anchors {
@@ -1826,9 +2100,10 @@ Item {
 
         IconButton {
             id: send
-            // During a retry the agent is "busy" but nothing is generating:
-            // show the (disabled) send button instead of an unusable stop.
-            visible: !chatPage.busy || chatPage.retryInfo !== null
+            // Crossfades with stop: both sit in the same slot.
+            opacity: chatPage.slotShowsSend ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { FadeAnimation { duration: 150 } }
             width: chatPage.barButtonSize
             height: chatPage.barButtonSize
             icon.width: chatPage.barIconSize
@@ -1842,20 +2117,32 @@ Item {
                 bottomMargin: Theme.paddingMedium / 2
             }
             icon.source: "image://theme/icon-m-enter-accept"
-            // A pending retry is "busy" for the agent but not for the user: the
-            // button stays visible (disabled) so it does not turn into a useless
-            // stop button, and the composer keeps accepting text (see `input`).
+            // With sending while busy off, a pending retry keeps the button
+            // visible but disabled, so it does not turn into a useless stop.
             enabled: (input.text.length > 0 || chatPage.sendableAttachments > 0)
-                     && header.retry === null
+                     && (header.retry === null || chatPage.steerable)
             onClicked: {
-                appWindow.send(input.text)
+                if (slotGuard.running)
+                    return
+                appWindow.send(input.text, chatPage.deliveryNow)
                 input.text = ""
+            }
+            // Hold: the other delivery, and stop without clearing the draft.
+            // Only while the agent works: idle, steer and queue are the same.
+            onPressAndHold: {
+                if (!chatPage.steerable)
+                    return
+                appWindow.pttHaptic()
+                sendMenu.visible = true
             }
         }
 
         IconButton {
             id: stop
-            visible: chatPage.busy && header.retry === null
+            opacity: !chatPage.slotShowsSend && chatPage.busy
+                     && (header.retry === null || chatPage.steerable) ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { FadeAnimation { duration: 150 } }
             width: chatPage.barButtonSize
             height: chatPage.barButtonSize
             icon.width: chatPage.barIconSize
@@ -1869,17 +2156,22 @@ Item {
                 bottomMargin: Theme.paddingMedium / 2
             }
             icon.source: "image://theme/icon-m-stop"
-            onClicked: appWindow.stopAgent()
+            onClicked: {
+                if (slotGuard.running)
+                    return
+                appWindow.stopAgent()
+            }
         }
 
         TextArea {
             id: input
             visible: appWindow.inputMode !== "voice"
-            // Typing stays possible while the server retries: only sending is
-            // blocked. Previously a broken binding (`statusHeader` is the
+            // Typing stays possible while the server retries (only sending is
+            // blocked then), and throughout a turn when sending while busy is
+            // on. Previously a broken binding (`statusHeader` is the
             // component's internal id, not visible here) silently left this
             // `false` forever, which locked the user out of the composer.
-            enabled: !chatPage.busy || chatPage.retryInfo !== null
+            enabled: !chatPage.busy || chatPage.retryInfo !== null || appWindow.sendWhileBusy
             background: null
             font.pixelSize: appWindow.fs(Theme.fontSizeMedium)
             // We draw the placeholder inside the field, not as a layer on top — otherwise
@@ -1899,17 +2191,21 @@ Item {
             anchors.leftMargin: Theme.paddingSmall
             anchors.right: send.left
             anchors.rightMargin: Theme.paddingSmall
-            placeholderText: chatPage.busy
-                             ? qsTr("Agent is working…")
-                             : qsTr("Agent prompt…")
+            placeholderText: !chatPage.busy
+                             ? qsTr("Agent prompt…")
+                             : (!chatPage.steerable
+                                ? qsTr("Agent is working…")
+                                : (chatPage.deliveryNow === appWindow.kDeliveryQueue
+                                   ? qsTr("Queue a follow-up…")
+                                   : qsTr("Steer the agent…")))
             // Room for the paperclip, which sits on the bottom line of the
             // field (not on its first line, as a rightItem would).
             textRightMargin: attachButton.visible ? attachButton.width + Theme.paddingSmall
                                                   : Theme.horizontalPageMargin
-            EnterKey.enabled: text.length > 0 && !chatPage.busy
+            EnterKey.enabled: text.length > 0 && (!chatPage.busy || chatPage.steerable)
             EnterKey.iconSource: "image://theme/icon-m-enter-accept"
             EnterKey.onClicked: {
-                appWindow.send(input.text)
+                appWindow.send(input.text, chatPage.deliveryNow)
                 input.text = ""
             }
         }
@@ -1931,9 +2227,68 @@ Item {
             icon.height: chatPage.barIconSize
             icon.sourceSize.width: chatPage.barIconSize
             icon.sourceSize.height: chatPage.barIconSize
-            enabled: !chatPage.busy || chatPage.retryInfo !== null
+            enabled: !chatPage.busy || chatPage.retryInfo !== null || appWindow.sendWhileBusy
             highlighted: down || attachSheet.open
             onClicked: attachSheet.open = !attachSheet.open
+        }
+    }
+
+    // Long-press menu of the send button. A popup above the input panel
+    // rather than a Silica ContextMenu: that opens below its item, which for
+    // a bottom-docked button is off screen.
+    MouseArea {
+        anchors.fill: parent
+        z: 9
+        visible: sendMenu.visible
+        onClicked: sendMenu.visible = false
+    }
+    Rectangle {
+        id: sendMenu
+        visible: false
+        z: 10
+        anchors {
+            right: parent.right
+            rightMargin: Theme.horizontalPageMargin
+            bottom: inputPanel.top
+            bottomMargin: Theme.paddingSmall
+        }
+        width: Math.min(chatPage.width - 2 * Theme.horizontalPageMargin, Theme.buttonWidthLarge)
+        height: sendMenuCol.height
+        radius: Theme.paddingMedium
+        color: Theme.rgba(Theme.highlightDimmerColor, 0.95)
+        Column {
+            id: sendMenuCol
+            width: parent.width
+            BackgroundItem {
+                width: parent.width
+                height: Theme.itemSizeSmall
+                enabled: send.enabled
+                Label {
+                    anchors.centerIn: parent
+                    text: chatPage.altDelivery === appWindow.kDeliveryQueue
+                          ? qsTr("Queue instead") : qsTr("Steer instead")
+                    color: parent.enabled ? (parent.highlighted ? Theme.highlightColor : Theme.primaryColor)
+                                          : Theme.secondaryColor
+                }
+                onClicked: {
+                    sendMenu.visible = false
+                    appWindow.send(input.text, chatPage.altDelivery)
+                    input.text = ""
+                }
+            }
+            BackgroundItem {
+                width: parent.width
+                height: Theme.itemSizeSmall
+                Label {
+                    anchors.centerIn: parent
+                    text: qsTr("Stop the agent")
+                    color: parent.highlighted ? Theme.highlightColor : Theme.primaryColor
+                }
+                onClicked: {
+                    sendMenu.visible = false
+                    appWindow.stopAgent()
+                }
+            }
         }
     }
 }

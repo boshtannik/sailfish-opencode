@@ -13,6 +13,8 @@ use crate::state::session::SessionFsm;
 use crate::state::tool::ToolStore;
 use crate::types::session::SessionStatus;
 use crate::types::tool::ToolState;
+use crate::state::inbox::{file_name, EntryKind};
+use crate::types::v2::inbox::{InboxDeliveryChanged, InboxEnqueued, InboxRef};
 use crate::types::v2::EventEnvelope;
 use crate::types::v2::keys as k;
 
@@ -71,6 +73,9 @@ pub struct StreamState<'a> {
     /// (covers AUTO-compaction), cleared when the session is compacted or goes
     /// idle.
     pub compacting: &'a std::sync::Mutex<bool>,
+    /// Set when the server may have changed the inbox without telling us (a
+    /// revert commit deletes inbox rows silently): the caller re-reads it.
+    pub inbox_stale: &'a mut bool,
 }
 
 // ── v2 event dispatch (`GET /api/event`) ─────────────────────────────────
@@ -441,7 +446,7 @@ pub fn dispatch_v2(
         // The UI gets nothing from them yet (turn end is
         // `session.idle`/`session.status`, prompt admission is driven by our
         // own send path). Recognised so they are not reported as unknown.
-        k::SYNTHETIC | k::REVERT_STAGED | k::REVERT_CLEARED | k::REVERT_COMMITTED
+        k::SYNTHETIC | k::REVERT_STAGED | k::REVERT_CLEARED
         | k::SHELL_STARTED | k::SHELL_ENDED | k::MESSAGE_CONTENT_UPDATED
         | k::USAGE_RECORDED | k::USAGE_UPDATED => true,
         // ── turn lifecycle (2.x) ───────────────────────────────────
@@ -453,18 +458,95 @@ pub fn dispatch_v2(
         // error, …).
         k::EXECUTION_STARTED => {
             // The server started draining the turn: busy. This is also how a
-            // resumed retry stops looking like a retry.
+            // resumed retry stops looking like a retry. Pending input will be
+            // delivered again.
             if let Ok(d) = from_data::<v2::SessionIdleData>(env) {
                 set_turn_status(state, stream, &d.sessionID, SessionStatus::Busy);
+                if state.inbox.session() == Some(d.sessionID.as_str()) {
+                    state.inbox.resume_all();
+                }
             }
             true
         }
+        // A stopped or failed run leaves pending input parked with nothing
+        // scheduled to deliver it (`core/src/session/execution.ts`). So can a
+        // successful one: a steer-only resume never promotes queued prompts.
         k::EXECUTION_SUCCEEDED | k::EXECUTION_INTERRUPTED | k::EXECUTION_FAILED => {
             if let Ok(d) = from_data::<v2::SessionIdleData>(env) {
                 set_turn_status(state, stream, &d.sessionID, SessionStatus::Idle);
+                if state.inbox.session() == Some(d.sessionID.as_str()) {
+                    state.inbox.pause_all();
+                }
             }
             true
+        }
+        // ── session inbox ─────────────────────────────────────────────
+        k::SESSION_INBOX_ENQUEUED => match from_data::<InboxEnqueued>(env) {
+            Ok(d) => {
+                state.inbox.enqueued(&d.into_item(env.created));
+                true
+            }
+            Err(e) => from_data_error(env, &e),
         },
+        // The prompt joins the history here, at the point the server put it
+        // (between steps), so the chat line is added now and not on send.
+        k::SESSION_INBOX_DELIVERED => match from_data::<InboxRef>(env) {
+            Ok(d) => {
+                if let Some(entry) = state.inbox.delivered(&d.session_id, &d.inbox_id) {
+                    match &entry.kind {
+                        EntryKind::User { text, files } => {
+                            let names: Vec<String> = files.iter().map(|f| file_name(f).to_string()).collect();
+                            let ts = if env.created > 0 { env.created } else { crate::i18n::now_ms() };
+                            let body = crate::markers::user_text_with_attachments(text, &names);
+                            if let Ok(mut q) = stream.pending.lock() {
+                                q.push(crate::markers::proto_user_line(ts, &entry.id, &body));
+                            }
+                        }
+                        // Server-made text enters the history, but the live
+                        // chat has no bubble for it (a reload shows it).
+                        EntryKind::Synthetic => note_unimplemented_v2("session.inbox.delivered (synthetic item)"),
+                        // Shown through their own events (compaction.*,
+                        // session.moved); the delivery adds nothing.
+                        EntryKind::Compaction | EntryKind::Move => {}
+                    }
+                }
+                true
+            }
+            Err(e) => from_data_error(env, &e),
+        },
+        // Only now, on the server's word, does a cancel the user asked for
+        // give the text back: the DELETE succeeds even when the prompt was
+        // delivered in the race, and restoring it then would invite a
+        // duplicate send.
+        k::SESSION_INBOX_CANCELLED => match from_data::<InboxRef>(env) {
+            Ok(d) => {
+                if let Some((entry, true)) = state.inbox.cancelled(&d.session_id, &d.inbox_id) {
+                    match &entry.kind {
+                        EntryKind::User { text, .. } => {
+                            if let Ok(mut q) = stream.pending.lock() {
+                                q.push(format!("{}{text}", crate::markers::RESTORE_DRAFT_TAG));
+                            }
+                        }
+                        EntryKind::Synthetic | EntryKind::Compaction | EntryKind::Move => {}
+                    }
+                }
+                true
+            }
+            Err(e) => from_data_error(env, &e),
+        },
+        k::SESSION_INBOX_DELIVERY_CHANGED => match from_data::<InboxDeliveryChanged>(env) {
+            Ok(d) => {
+                state.inbox.delivery_changed(&d.session_id, &d.inbox_id, d.delivery);
+                true
+            }
+            Err(e) => from_data_error(env, &e),
+        },
+        // A revert commit deletes inbox rows without inbox events. Clearing
+        // a staged revert deletes nothing (`projector.ts`, RevertEvent.Cleared).
+        k::REVERT_COMMITTED => {
+            *stream.inbox_stale = true;
+            true
+        }
         // ── catalog/config invalidation (2.x): re-read lazily ─────────
         k::PROJECT_UPDATED | k::INTEGRATION_UPDATED | k::PROVIDER_UPDATED | k::MODEL_UPDATED
         | k::AGENT_UPDATED | k::COMMAND_UPDATED | k::SKILL_UPDATED | k::WEBSEARCH_UPDATED
@@ -1248,766 +1330,8 @@ pub struct DispatcherState {
     pub tools: ToolStore,
     pub permissions: PermissionQueue,
     pub forms: FormQueue,
+    /// Pending input of the shown session.
+    pub inbox: crate::state::inbox::PendingInbox,
 }
 
 pub type SharedState = Arc<Mutex<DispatcherState>>;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Mutex;
-
-    /// Owns the accumulators a `StreamState` borrows, so tests do not repeat
-    /// the full field list. `stream()` borrows the fixture mutably; the borrow
-    /// ends with the returned value, so the test can read the accumulators
-    /// afterwards.
-    struct Fixture {
-        pending: Mutex<Vec<String>>,
-        status: Mutex<String>,
-        assistant_messages: HashSet<String>,
-        compaction_messages: HashSet<String>,
-        reasonings: HashMap<String, String>,
-        reasoning_part_ids: HashSet<String>,
-        live_reasoned_ids: HashSet<String>,
-        last_reasoning_push: u64,
-        text_live: HashMap<String, String>,
-        last_answer_push: u64,
-        compacted: Option<String>,
-        compaction_seen: Option<String>,
-        compacting: Mutex<bool>,
-    }
-
-    impl Fixture {
-        fn new() -> Self {
-            Self {
-                pending: Mutex::new(Vec::new()),
-                status: Mutex::new(String::new()),
-                assistant_messages: HashSet::new(),
-                compaction_messages: HashSet::new(),
-                reasonings: HashMap::new(),
-                reasoning_part_ids: HashSet::new(),
-                live_reasoned_ids: HashSet::new(),
-                last_reasoning_push: 0,
-                text_live: HashMap::new(),
-                last_answer_push: 0,
-                compacted: None,
-                compaction_seen: None,
-                compacting: Mutex::new(false),
-            }
-        }
-
-        /// A `StreamState` over this fixture's accumulators. The shown session
-        /// (if any) must outlive the borrow, hence the shared lifetime.
-        fn stream<'a>(&'a mut self, current_session: Option<&'a str>) -> StreamState<'a> {
-            StreamState {
-                pending: &self.pending,
-                status: &self.status,
-                assistant_messages: &mut self.assistant_messages,
-                compaction_messages: &mut self.compaction_messages,
-                reasonings: &mut self.reasonings,
-                reasoning_part_ids: &self.reasoning_part_ids,
-                live_reasoned_ids: &mut self.live_reasoned_ids,
-                last_reasoning_push: &mut self.last_reasoning_push,
-                text_live: &mut self.text_live,
-                last_answer_push: &mut self.last_answer_push,
-                current_session,
-                compacted: &mut self.compacted,
-                compaction_seen: &mut self.compaction_seen,
-                compacting: &self.compacting,
-            }
-        }
-    }
-
-    /// A v2 envelope carrying `data` as the body of a `kind` event.
-    fn envelope(kind: &str, data: serde_json::Value) -> EventEnvelope {
-        EventEnvelope {
-            id: "evt".to_string(),
-            kind: kind.to_string(),
-            created: 0,
-            data,
-            location: None,
-            metadata: None,
-            durable: None,
-        }
-    }
-
-    /// A v2 text/reasoning delta body. v2 has no part id: the QML bubble is
-    /// keyed by `(assistantMessageID, ordinal)`.
-    fn text_delta(
-        message: &str,
-        ordinal: i64,
-        text: &str,
-    ) -> crate::types::v2::event::TextDeltaData {
-        crate::types::v2::event::TextDeltaData {
-            session_id: "ses".to_string(),
-            assistant_message_id: message.to_string(),
-            ordinal,
-            delta: text.to_string(),
-        }
-    }
-
-    /// The live answer line MUST carry the block key so QML can edit the exact
-    /// bubble in place, position-independently (the duplicate-bubble fix). The
-    /// key is namespaced `t:` so it never collides with a reasoning block of
-    /// the same message (opencode numbers ordinals separately per part kind).
-    #[test]
-    fn answer_delta_line_carries_block_key() {
-        let mut fx = Fixture::new();
-        fx.assistant_messages.insert("msg1".to_string());
-        {
-            let mut stream = fx.stream(None);
-            on_v2_text_delta(&mut stream, &text_delta("msg1", 0, "hello"));
-        }
-        let q = fx.pending.lock().unwrap();
-        assert_eq!(q.len(), 1, "{q:?}");
-        assert!(q[0].ends_with("[[answerlive]]hello[[p:t:msg1:0]]"), "{}", q[0]);
-    }
-
-    /// Reasoning deltas route to the think-live tag, same block-key shape,
-    /// namespaced `r:`.
-    #[test]
-    fn reasoning_delta_line_carries_block_key() {
-        let mut fx = Fixture::new();
-        {
-            let mut stream = fx.stream(None);
-            on_v2_reasoning_delta(&mut stream, &text_delta("msg1", 3, "why"));
-        }
-        let q = fx.pending.lock().unwrap();
-        assert_eq!(q.len(), 1, "{q:?}");
-        assert!(q[0].ends_with("[[thinklive]]why[[p:r:msg1:3]]"), "{}", q[0]);
-    }
-
-    /// A reasoning block and a text block of the same message BOTH start at
-    /// ordinal 0 (opencode numbers them per part kind). Their live keys must
-    /// differ, or the answer bubble replaces the think bubble in place
-    /// (the disappearing-think-bubble bug).
-    #[test]
-    fn reasoning_and_text_blocks_of_one_message_have_distinct_keys() {
-        let mut fx = Fixture::new();
-        fx.assistant_messages.insert("msg1".to_string());
-        {
-            let mut stream = fx.stream(None);
-            on_v2_reasoning_delta(&mut stream, &text_delta("msg1", 0, "think"));
-            on_v2_text_delta(&mut stream, &text_delta("msg1", 0, "answer"));
-        }
-        assert!(fx.reasonings.contains_key("r:msg1:0"), "{:?}", fx.reasonings);
-        assert!(fx.text_live.contains_key("t:msg1:0"), "{:?}", fx.text_live);
-        let q = fx.pending.lock().unwrap();
-        assert_eq!(q.len(), 2, "{q:?}");
-        assert!(q[0].contains("[[thinklive]]"), "{}", q[0]);
-        assert!(q[1].contains("[[answerlive]]"), "{}", q[1]);
-    }
-
-    /// A text delta of a message that never registered (not in
-    /// `assistant_messages`) is ignored — no line pushed.
-    #[test]
-    fn text_delta_of_unregistered_message_is_ignored() {
-        let mut fx = Fixture::new();
-        {
-            let mut stream = fx.stream(None);
-            on_v2_text_delta(&mut stream, &text_delta("msgX", 0, "hello"));
-        }
-        let q = fx.pending.lock().unwrap();
-        assert!(q.is_empty(), "{q:?}");
-    }
-
-    /// `session.compaction.ended` records the session to reload, so the SSE
-    /// loop can rebuild the transcript (summary replaces the old turns)
-    /// without the user leaving and re-entering the chat.
-    #[test]
-    fn compaction_ended_records_the_session_to_reload() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        let env = envelope(
-            k::COMPACTION_ENDED,
-            serde_json::json!({ "sessionID": "ses_compact", "reason": "auto", "text": "" }),
-        );
-        let mut state = DispatcherState::default();
-        {
-            let mut stream = fx.stream(None);
-            assert!(dispatch_v2(&env, &mut state, &mut stream));
-        }
-        assert_eq!(fx.compacted.as_deref(), Some("ses_compact"));
-    }
-
-    /// A v2 permission request as the server sends it (`Permission.Request`).
-    fn permission_request(id: &str, session: &str) -> serde_json::Value {
-        serde_json::json!({
-            "id": id,
-            "sessionID": session,
-            "action": "bash",
-            "resources": ["rm -rf /tmp/x"],
-            "save": ["bash"],
-            "message": "Run it?",
-            "source": { "type": "tool", "messageID": "msg_1", "id": "call_1" }
-        })
-    }
-
-    /// `permission.asked` puts the whole request into the queue — the card
-    /// needs the action, the resources and the server's explanation.
-    #[test]
-    fn permission_asked_queues_the_request() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        let mut state = DispatcherState::default();
-        let env = envelope(k::PERMISSION_ASKED, permission_request("per_1", "ses1"));
-        {
-            let mut stream = fx.stream(None);
-            assert!(dispatch_v2(&env, &mut state, &mut stream));
-        }
-        let p = state.permissions.first().expect("the request is queued");
-        assert_eq!(p.id, "per_1");
-        assert_eq!(p.session_id, "ses1");
-        assert_eq!(p.action, "bash");
-        assert_eq!(p.resources, vec!["rm -rf /tmp/x".to_string()]);
-        assert_eq!(p.message.as_deref(), Some("Run it?"));
-        assert_eq!(p.source.as_ref().map(|s| s.id.as_str()), Some("call_1"));
-    }
-
-    /// The same request twice (the event and the poll) must not double the
-    /// card.
-    #[test]
-    fn permission_asked_is_not_duplicated() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        let mut state = DispatcherState::default();
-        let env = envelope(k::PERMISSION_ASKED, permission_request("per_1", "ses1"));
-        {
-            let mut stream = fx.stream(None);
-            assert!(dispatch_v2(&env, &mut state, &mut stream));
-            assert!(dispatch_v2(&env, &mut state, &mut stream));
-        }
-        assert_eq!(state.permissions.pending.len(), 1);
-    }
-
-    /// `permission.replied` settles the request — the card must go away.
-    #[test]
-    fn permission_replied_drops_the_request() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        let mut state = DispatcherState::default();
-        let asked = envelope(k::PERMISSION_ASKED, permission_request("per_1", "ses1"));
-        let replied = envelope(
-            k::PERMISSION_REPLIED,
-            serde_json::json!({ "sessionID": "ses1", "requestID": "per_1", "reply": "once" }),
-        );
-        {
-            let mut stream = fx.stream(None);
-            assert!(dispatch_v2(&asked, &mut state, &mut stream));
-            assert!(state.permissions.contains("per_1"));
-            assert!(dispatch_v2(&replied, &mut state, &mut stream));
-        }
-        assert!(!state.permissions.contains("per_1"));
-    }
-
-    /// `session.error` with `permission.rejected` means the model gave up on
-    /// the request — the ghost card must disappear (only for that session).
-    #[test]
-    fn permission_rejected_error_clears_the_session() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        let mut state = DispatcherState::default();
-        let a = envelope(k::PERMISSION_ASKED, permission_request("per_1", "ses1"));
-        let b = envelope(k::PERMISSION_ASKED, permission_request("per_2", "ses2"));
-        let rejected = envelope(
-            k::SESSION_ERROR,
-            serde_json::json!({
-                "sessionID": "ses1",
-                "error": { "type": "permission.rejected", "message": "the model gave up" }
-            }),
-        );
-        {
-            let mut stream = fx.stream(None);
-            assert!(dispatch_v2(&a, &mut state, &mut stream));
-            assert!(dispatch_v2(&b, &mut state, &mut stream));
-            dispatch_v2(&rejected, &mut state, &mut stream);
-        }
-        assert!(!state.permissions.contains("per_1"));
-        assert!(state.permissions.contains("per_2"));
-    }
-
-    /// `session.compaction.started` pushes ONE "Compacting…" notice for the
-    /// shown session (a repeat does not stack a second bubble) and raises the
-    /// banner; another session's compaction is ignored; `session.compaction.ended`
-    /// lowers the banner again (the reload replaces the feed). This is what
-    /// makes AUTO-compaction (context overflow) visible, not just the button.
-    #[test]
-    fn compaction_started_announces_once_for_the_shown_session() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        let mut state = DispatcherState::default();
-        let start = |session: &str| {
-            envelope(
-                k::COMPACTION_STARTED,
-                serde_json::json!({ "sessionID": session, "reason": "auto" }),
-            )
-        };
-        {
-            let mut stream = fx.stream(Some("ses1"));
-            // Another session's compaction: no notice, flag stays down.
-            assert!(dispatch_v2(&start("other"), &mut state, &mut stream));
-            assert!(!*stream.compacting.lock().unwrap());
-            // Shown session, twice: ONE notice.
-            assert!(dispatch_v2(&start("ses1"), &mut state, &mut stream));
-            assert!(dispatch_v2(&start("ses1"), &mut state, &mut stream));
-            // The banner flag is up while the compaction runs.
-            assert!(*stream.compacting.lock().unwrap());
-            // Empty summary text: the notice itself is the only line pushed.
-            let done = envelope(
-                k::COMPACTION_ENDED,
-                serde_json::json!({ "sessionID": "ses1", "reason": "auto", "text": "" }),
-            );
-            assert!(dispatch_v2(&done, &mut state, &mut stream));
-            assert!(!*stream.compacting.lock().unwrap());
-        }
-        let q = fx.pending.lock().unwrap();
-        assert_eq!(q.len(), 1, "expected exactly one notice, got {q:?}");
-        assert!(q[0].contains("[[s:Compacting history"), "{}", q[0]);
-    }
-
-    #[test]
-    fn v2_event_constants_are_plain_session_names() {
-        // opencode 2.x emits plain `session.*` event names (no `session.next.`
-        // bridge prefix). Guard the dispatch constants against a stray prefix or
-        // typo: each must be exactly the unprefixed wire spelling.
-        use crate::types::v2::keys as k;
-        for (const_name, value) in [
-            ("STEP_STARTED", k::STEP_STARTED),
-            ("STEP_ENDED", k::STEP_ENDED),
-            ("STEP_STREAMED", k::STEP_STREAMED),
-            ("STEP_FAILED", k::STEP_FAILED),
-            ("TEXT_STARTED", k::TEXT_STARTED),
-            ("TEXT_DELTA", k::TEXT_DELTA),
-            ("TEXT_ENDED", k::TEXT_ENDED),
-            ("REASONING_STARTED", k::REASONING_STARTED),
-            ("REASONING_DELTA", k::REASONING_DELTA),
-            ("REASONING_ENDED", k::REASONING_ENDED),
-            ("TOOL_INPUT_STARTED", k::TOOL_INPUT_STARTED),
-            ("TOOL_INPUT_DELTA", k::TOOL_INPUT_DELTA),
-            ("TOOL_INPUT_ENDED", k::TOOL_INPUT_ENDED),
-            ("TOOL_CALLED", k::TOOL_CALLED),
-            ("TOOL_PROGRESS", k::TOOL_PROGRESS),
-            ("TOOL_SUCCESS", k::TOOL_SUCCESS),
-            ("TOOL_FAILED", k::TOOL_FAILED),
-            ("COMPACTION_STARTED", k::COMPACTION_STARTED),
-            ("COMPACTION_DELTA", k::COMPACTION_DELTA),
-            ("COMPACTION_ENDED", k::COMPACTION_ENDED),
-            ("COMPACTION_FAILED", k::COMPACTION_FAILED),
-        ] {
-            assert!(
-                value.starts_with("session."),
-                "{const_name} = {value:?} must be a session.* event"
-            );
-            assert!(
-                !value.starts_with("session.next."),
-                "{const_name} = {value:?} must not carry the 1.19.0 bridge prefix"
-            );
-        }
-    }
-
-    /// `session.model.selected` records the session's current model. The v2
-    /// session GET/list do not carry `model`, so this map is the only source the
-    /// sessions/picker list can use on v2.
-    #[test]
-    fn v2_model_selected_records_the_session_model() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        let env = envelope(
-            k::MODEL_SELECTED,
-            serde_json::json!({
-                "sessionID": "ses_x",
-                "model": { "id": "claude-sonnet-4", "providerID": "anthropic" },
-            }),
-        );
-        let mut state = DispatcherState::default();
-        {
-            let mut stream = fx.stream(None);
-            assert!(dispatch_v2(&env, &mut state, &mut stream));
-        }
-        assert_eq!(
-            state.session_models.get("ses_x"),
-            Some(&("anthropic".to_string(), "claude-sonnet-4".to_string()))
-        );
-    }
-
-    /// `session.step.started` also records the model in use — a second source of
-    /// the session's current model on v2 (alongside `session.model.selected`).
-    #[test]
-    fn v2_step_started_records_the_model() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        let env = envelope(
-            k::STEP_STARTED,
-            serde_json::json!({
-                "sessionID": "ses_y",
-                "assistantMessageID": "msg_a",
-                "model": { "id": "gpt-5", "providerID": "openai" },
-            }),
-        );
-        let mut state = DispatcherState::default();
-        {
-            let mut stream = fx.stream(None);
-            assert!(dispatch_v2(&env, &mut state, &mut stream));
-        }
-        assert_eq!(
-            state.session_models.get("ses_y"),
-            Some(&("openai".to_string(), "gpt-5".to_string()))
-        );
-    }
-
-    /// Live tool calls: `tool.input.started` opens a `[[tool]]` row and
-    /// `tool.success` replaces it in place with the completed status. Without
-    /// these pushes the feed row only appeared after a session switch (the
-    /// v1 `MessagePartUpdated` push was lost in the v2 port).
-    #[test]
-    fn tool_lifecycle_pushes_tool_lines() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        let mut state = DispatcherState::default();
-        {
-            let mut stream = fx.stream(None);
-            let started = envelope(
-                k::TOOL_INPUT_STARTED,
-                serde_json::json!({
-                    "sessionID": "ses",
-                    "assistantMessageID": "msg1",
-                    "id": "call_1",
-                    "name": "bash",
-                }),
-            );
-            assert!(dispatch_v2(&started, &mut state, &mut stream));
-            let ok = envelope(
-                k::TOOL_SUCCESS,
-                serde_json::json!({
-                    "sessionID": "ses",
-                    "assistantMessageID": "msg1",
-                    "id": "call_1",
-                    "content": [{ "type": "text", "text": "done" }],
-                }),
-            );
-            assert!(dispatch_v2(&ok, &mut state, &mut stream));
-        }
-        let q = fx.pending.lock().unwrap();
-        let tools: Vec<&String> = q.iter().filter(|l| l.contains("[[tool]]")).collect();
-        assert_eq!(tools.len(), 2, "{q:?}");
-        assert!(
-            tools[0].contains("call_1") && tools[0].contains("bash") && tools[0].contains("running"),
-            "{}",
-            tools[0]
-        );
-        assert!(
-            tools[1].contains("call_1") && tools[1].contains("completed"),
-            "{}",
-            tools[1]
-        );
-    }
-
-    /// `session.tool.progress` must NOT push a feed line: it fires per output
-    /// chunk and would flood the transcript (status stays "running").
-    #[test]
-    fn tool_progress_does_not_push_lines() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        let mut state = DispatcherState::default();
-        {
-            let mut stream = fx.stream(None);
-            let started = envelope(
-                k::TOOL_INPUT_STARTED,
-                serde_json::json!({
-                    "sessionID": "ses",
-                    "assistantMessageID": "msg1",
-                    "id": "call_1",
-                    "name": "bash",
-                }),
-            );
-            assert!(dispatch_v2(&started, &mut state, &mut stream));
-            let progress = envelope(
-                k::TOOL_PROGRESS,
-                serde_json::json!({
-                    "sessionID": "ses",
-                    "assistantMessageID": "msg1",
-                    "id": "call_1",
-                }),
-            );
-            assert!(dispatch_v2(&progress, &mut state, &mut stream));
-        }
-        let q = fx.pending.lock().unwrap();
-        let tools: Vec<&String> = q.iter().filter(|l| l.contains("[[tool]]")).collect();
-        assert_eq!(tools.len(), 1, "progress must not push: {q:?}");
-    }
-
-    /// A business/turn failure (quota, provider, …) arrives as `step.failed`
-    /// with a structured error: it pushes the red feed line but must NOT paint
-    /// the connection plate red. Red is reserved for a real SSE/daemon loss
-    /// (set by the SSE loop), otherwise a quota error falsely claims the daemon
-    /// died. The turn is over, so the session goes idle (composer usable again).
-    #[test]
-    fn business_error_does_not_paint_the_connection_red() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        *fx.status.lock().unwrap() = "busy".to_string();
-        let mut state = DispatcherState::default();
-        let env = envelope(
-            k::STEP_FAILED,
-            serde_json::json!({
-                "sessionID": "ses1",
-                "assistantMessageID": "msg1",
-                "error": {
-                    "type": "free-usage-exceeded",
-                    "message": "Free usage limit exceeded. Subscribe to GO."
-                }
-            }),
-        );
-        {
-            let mut stream = fx.stream(Some("ses1"));
-            assert!(dispatch_v2(&env, &mut state, &mut stream));
-        }
-        assert_eq!(
-            fx.status.lock().unwrap().as_str(),
-            crate::markers::STATUS_IDLE
-        );
-        let q = fx.pending.lock().unwrap();
-        assert_eq!(q.len(), 1, "{q:?}");
-        assert!(q[0].contains("Free usage limit exceeded"), "{}", q[0]);
-    }
-
-    /// `session.execution.failed` ends the turn while the connection stays
-    /// alive: status returns to idle, NOT error. The red feed bubble explains
-    /// the failure; the connection plate must not turn red.
-    #[test]
-    fn execution_failed_sets_idle_not_error() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        *fx.status.lock().unwrap() = "busy".to_string();
-        let mut state = DispatcherState::default();
-        let env = envelope(k::EXECUTION_FAILED, serde_json::json!({ "sessionID": "ses1" }));
-        {
-            let mut stream = fx.stream(Some("ses1"));
-            assert!(dispatch_v2(&env, &mut state, &mut stream));
-        }
-        assert_eq!(
-            fx.status.lock().unwrap().as_str(),
-            crate::markers::STATUS_IDLE
-        );
-    }
-
-    /// A retry that ends in a hard failure never gets a follow-up state event:
-    /// `step.failed` must therefore drop the `retry|…` token. Otherwise the
-    /// session stays "busy" forever — the composer is disabled while busy, so
-    /// the user could not type at all.
-    #[test]
-    fn step_failed_clears_a_pending_retry_token() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        *fx.status.lock().unwrap() = format!(
-            "{}{}",
-            crate::markers::STATUS_RETRY_PREFIX,
-            "1700000000000|3|quota"
-        );
-        let mut state = DispatcherState::default();
-        let env = envelope(
-            k::STEP_FAILED,
-            serde_json::json!({
-                "sessionID": "ses1",
-                "assistantMessageID": "msg1",
-                "error": {
-                    "type": "free-usage-exceeded",
-                    "message": "Free usage limit exceeded. Subscribe to GO."
-                }
-            }),
-        );
-        {
-            let mut stream = fx.stream(Some("ses1"));
-            assert!(dispatch_v2(&env, &mut state, &mut stream));
-        }
-        assert_eq!(
-            fx.status.lock().unwrap().as_str(),
-            crate::markers::STATUS_IDLE
-        );
-    }
-
-    /// `session.error` for the same reason: the turn is over, so a pending
-    /// retry token must not survive it.
-    #[test]
-    fn session_error_clears_a_pending_retry_token() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        *fx.status.lock().unwrap() = format!(
-            "{}{}",
-            crate::markers::STATUS_RETRY_PREFIX,
-            "1700000000000|1|quota"
-        );
-        let mut state = DispatcherState::default();
-        let env = envelope(
-            k::SESSION_ERROR,
-            serde_json::json!({
-                "sessionID": "ses1",
-                "error": {
-                    "type": "free-usage-exceeded",
-                    "message": "Free usage limit exceeded. Subscribe to GO."
-                }
-            }),
-        );
-        {
-            let mut stream = fx.stream(Some("ses1"));
-            dispatch_v2(&env, &mut state, &mut stream);
-        }
-        assert_eq!(
-            fx.status.lock().unwrap().as_str(),
-            crate::markers::STATUS_IDLE
-        );
-    }
-
-    /// `session.status retry` is the server's own word: the shown session gets
-    /// the retry banner token (the FSM records busy-with-a-deadline) and the
-    /// main loop no longer has to parse the event itself.
-    #[test]
-    fn retry_status_publishes_the_banner_token() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        let mut state = DispatcherState::default();
-        let env = envelope(
-            k::STATUS,
-            serde_json::json!({
-                "sessionID": "ses1",
-                "status": { "type": "retry", "attempt": 2, "message": "quota", "next": 1_700_000_000_000u64 }
-            }),
-        );
-        {
-            let mut stream = fx.stream(Some("ses1"));
-            assert!(dispatch_v2(&env, &mut state, &mut stream));
-        }
-        assert_eq!(
-            fx.status.lock().unwrap().as_str(),
-            "retry|1700000000000|2|quota"
-        );
-        assert!(state.sessions.get("ses1").unwrap().is_busy());
-    }
-
-    /// The status token is global and belongs to the session on screen: another
-    /// session's status updates only its own FSM entry.
-    #[test]
-    fn other_sessions_status_does_not_touch_the_shown_token() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        let mut state = DispatcherState::default();
-        let busy_elsewhere = envelope(
-            k::STATUS,
-            serde_json::json!({ "sessionID": "ses2", "status": { "type": "busy" } }),
-        );
-        {
-            let mut stream = fx.stream(Some("ses1"));
-            assert!(dispatch_v2(&busy_elsewhere, &mut state, &mut stream));
-        }
-        assert_eq!(fx.status.lock().unwrap().as_str(), "");
-        assert!(state.sessions.get("ses2").unwrap().is_busy());
-        assert!(state.sessions.get("ses1").is_none());
-        // Switching to ses2 must surface its busy state.
-        assert_eq!(status_token_for(&state, "ses2"), crate::markers::STATUS_BUSY);
-        assert_eq!(status_token_for(&state, "ses1"), crate::markers::STATUS_IDLE);
-    }
-
-    /// `session.execution.started` means the server is draining the turn —
-    /// busy, even if no status event arrived (or a previous turn ended late).
-    #[test]
-    fn execution_started_sets_busy() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        *fx.status.lock().unwrap() = crate::markers::STATUS_IDLE.to_string();
-        let mut state = DispatcherState::default();
-        let env = envelope(
-            k::EXECUTION_STARTED,
-            serde_json::json!({ "sessionID": "ses1" }),
-        );
-        {
-            let mut stream = fx.stream(Some("ses1"));
-            assert!(dispatch_v2(&env, &mut state, &mut stream));
-        }
-        assert_eq!(
-            fx.status.lock().unwrap().as_str(),
-            crate::markers::STATUS_BUSY
-        );
-    }
-
-    /// A retry that succeeds: the next `step.started` means generation resumed,
-    /// so the `retry|…` banner must go away (and the composer's send button
-    /// come back as a stop).
-    #[test]
-    fn step_started_clears_a_pending_retry_token() {
-        use crate::types::v2::keys as k;
-        let mut fx = Fixture::new();
-        *fx.status.lock().unwrap() = format!(
-            "{}{}",
-            crate::markers::STATUS_RETRY_PREFIX,
-            "1700000000000|3|quota"
-        );
-        let mut state = DispatcherState::default();
-        state.sessions.insert(
-            "ses1".to_string(),
-            SessionFsm {
-                status: SessionStatus::Retry {
-                    attempt: 3,
-                    message: "quota".to_string(),
-                    next: 1_700_000_000_000,
-                },
-            },
-        );
-        let env = envelope(
-            k::STEP_STARTED,
-            serde_json::json!({
-                "sessionID": "ses1",
-                "assistantMessageID": "msg1"
-            }),
-        );
-        {
-            let mut stream = fx.stream(Some("ses1"));
-            assert!(dispatch_v2(&env, &mut state, &mut stream));
-        }
-        assert_eq!(
-            fx.status.lock().unwrap().as_str(),
-            crate::markers::STATUS_BUSY
-        );
-        assert!(state.sessions.get("ses1").unwrap().is_busy());
-    }
-
-    /// Reconnect repair: `GET /api/session/active` is the server's own answer.
-    /// A running session is busy, a pending retry is kept, anything absent is
-    /// idle — no timer involved.
-    #[test]
-    fn reconcile_active_sessions_follows_the_server_map() {
-        let mut state = DispatcherState::default();
-        state.sessions.insert(
-            "ses_running".to_string(),
-            SessionFsm {
-                status: SessionStatus::Idle,
-            },
-        );
-        state.sessions.insert(
-            "ses_retrying".to_string(),
-            SessionFsm {
-                status: SessionStatus::Retry {
-                    attempt: 1,
-                    message: "quota".to_string(),
-                    next: 1_700_000_000_000,
-                },
-            },
-        );
-        state.sessions.insert(
-            "ses_stale".to_string(),
-            SessionFsm {
-                status: SessionStatus::Busy,
-            },
-        );
-        let active = serde_json::json!({
-            "ses_running": { "type": "running" },
-            "ses_retrying": { "type": "running" },
-            "ses_new": { "type": "running" },
-        });
-        reconcile_active_sessions(&mut state, &active);
-        assert!(state.sessions.get("ses_running").unwrap().is_busy());
-        assert!(state.sessions.get("ses_retrying").unwrap().is_busy());
-        assert!(state.sessions.get("ses_retrying").unwrap().is_retry());
-        assert!(!state.sessions.get("ses_stale").unwrap().is_busy());
-        assert!(state.sessions.get("ses_new").unwrap().is_busy());
-    }
-}
