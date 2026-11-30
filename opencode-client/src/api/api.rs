@@ -67,7 +67,7 @@ pub trait OpenCodeApi: Clone + Send + Sync + 'static {
         title: Option<&str>,
     ) -> impl Future<Output = Result<serde_json::Value, String>> + Send;
 
-    /// GET /session — session list.
+    /// The root sessions: a subagent's sessions are left out.
     fn list_sessions(&self) -> impl Future<Output = Result<serde_json::Value, String>> + Send;
 
     /// GET /api/session/active — sessions the server is currently running,
