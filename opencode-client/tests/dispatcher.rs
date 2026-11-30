@@ -492,6 +492,108 @@ fn tool_progress_does_not_push_lines() {
     assert_eq!(tools.len(), 1, "progress must not push: {q:?}");
 }
 
+/// The `[[tool]]` rows `events` push, in order, for a fresh dispatcher
+/// showing their session.
+fn tool_rows(events: &[(&str, serde_json::Value)]) -> Vec<String> {
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    {
+        let mut stream = fx.stream(Some("ses"));
+        for (kind, data) in events {
+            assert!(dispatch_v2(&envelope(kind, data.clone()), &mut state, &mut stream));
+        }
+    }
+    let q = fx.pending.lock().unwrap();
+    q.iter().filter(|l| l.contains("[[tool]]")).cloned().collect()
+}
+
+/// The fifth field of a `[[tool]]` row: the subagent's session, or "".
+fn child_session(row: &str) -> &str {
+    row.split('\u{1f}').nth(4).expect("a fifth field")
+}
+
+fn tool_event(name: Option<&str>, extra: serde_json::Value) -> serde_json::Value {
+    let mut v = serde_json::json!({ "sessionID": "ses", "assistantMessageID": "msg1", "id": "call_1" });
+    if let Some(n) = name {
+        v["name"] = n.into();
+    }
+    for (key, value) in extra.as_object().unwrap() {
+        v[key] = value.clone();
+    }
+    v
+}
+
+/// A subagent's progress names the session it runs in: the row is pushed
+/// again once, carrying it, so the row can open that session while the
+/// subagent still works. Later progress pushes nothing.
+#[test]
+fn a_subagents_progress_names_its_session_once() {
+    let meta = serde_json::json!({ "metadata": { "sessionID": "ses_child", "status": "running" } });
+    let rows = tool_rows(&[
+        (k::TOOL_INPUT_STARTED, tool_event(Some("subagent"), serde_json::json!({}))),
+        (k::TOOL_PROGRESS, tool_event(None, meta.clone())),
+        (k::TOOL_PROGRESS, tool_event(None, meta)),
+    ]);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(child_session(&rows[0]), "");
+    assert_eq!(child_session(&rows[1]), "ses_child");
+}
+
+/// The session learned from progress stays on the row when the success
+/// carries no metadata.
+#[test]
+fn a_subagents_session_outlasts_its_success() {
+    let rows = tool_rows(&[
+        (k::TOOL_INPUT_STARTED, tool_event(Some("subagent"), serde_json::json!({}))),
+        (k::TOOL_PROGRESS, tool_event(None, serde_json::json!({ "metadata": { "sessionID": "ses_child" } }))),
+        (k::TOOL_SUCCESS, tool_event(None, serde_json::json!({ "content": [{ "type": "text", "text": "done" }] }))),
+    ]);
+    let last = rows.last().unwrap();
+    assert!(last.contains("completed"), "{last}");
+    assert_eq!(child_session(last), "ses_child");
+}
+
+/// A success that names the session is enough on its own, and so is a
+/// failure: the session holds the subagent's work either way.
+#[test]
+fn a_subagents_success_or_failure_names_its_session() {
+    for end in [k::TOOL_SUCCESS, k::TOOL_FAILED] {
+        let rows = tool_rows(&[
+            (k::TOOL_INPUT_STARTED, tool_event(Some("subagent"), serde_json::json!({}))),
+            (end, tool_event(None, serde_json::json!({
+                "content": [], "error": { "type": "unknown", "message": "boom" },
+                "metadata": { "sessionID": "ses_child" } }))),
+        ]);
+        assert_eq!(child_session(rows.last().unwrap()), "ses_child", "{end}: {rows:?}");
+    }
+}
+
+/// Only the subagent tool's `sessionID` names a child session; another
+/// tool's metadata may hold any value under that key.
+#[test]
+fn other_tools_name_no_session() {
+    let rows = tool_rows(&[
+        (k::TOOL_INPUT_STARTED, tool_event(Some("bash"), serde_json::json!({}))),
+        (k::TOOL_PROGRESS, tool_event(None, serde_json::json!({ "metadata": { "sessionID": "ses_x" } }))),
+        (k::TOOL_SUCCESS, tool_event(None, serde_json::json!({ "content": [], "metadata": { "sessionID": "ses_x" } }))),
+    ]);
+    assert_eq!(rows.len(), 2, "progress of another tool pushes nothing: {rows:?}");
+    assert!(rows.iter().all(|r| child_session(r).is_empty()), "{rows:?}");
+}
+
+/// A metadata `sessionID` that is not a non-empty string names nothing.
+#[test]
+fn a_malformed_session_names_nothing() {
+    for bad in [serde_json::json!(""), serde_json::json!(42), serde_json::json!(null)] {
+        let rows = tool_rows(&[
+            (k::TOOL_INPUT_STARTED, tool_event(Some("subagent"), serde_json::json!({}))),
+            (k::TOOL_PROGRESS, tool_event(None, serde_json::json!({ "metadata": { "sessionID": bad } }))),
+        ]);
+        assert_eq!(rows.len(), 1, "{bad}: {rows:?}");
+        assert_eq!(child_session(&rows[0]), "");
+    }
+}
+
 /// A business/turn failure (quota, provider, …) arrives as `step.failed`
 /// with a structured error: it pushes the red feed line but must NOT paint
 /// the connection plate red. Red is reserved for a real SSE/daemon loss

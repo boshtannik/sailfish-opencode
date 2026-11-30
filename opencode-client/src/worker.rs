@@ -1928,7 +1928,7 @@ fn history_lines_v2(
     revert_id: Option<&str>,
 ) -> (Vec<String>, Option<(String, String)>) {
     use opencode_client::types::v2::message::{
-        CompactionStatus, Content, MessageBody, MessageInfo,
+        subagent_session, CompactionStatus, Content, MessageBody, MessageInfo,
     };
     let mut msgs: Vec<MessageInfo> = Vec::new();
     for raw in arr {
@@ -1981,6 +1981,7 @@ fn history_lines_v2(
                                     name,
                                     state.ui_status(),
                                     &state.description(),
+                                    subagent_session(name, state.metadata()).unwrap_or(""),
                                 ));
                             }
                         }
@@ -2157,6 +2158,7 @@ async fn load_history(
                                         tool,
                                         st.ui_status(),
                                         &st.description(),
+                                        "",
                                     )),
                                     Ok(_) => log::warn!(
                                         "history: tool part without callID is not implemented (skipped)"

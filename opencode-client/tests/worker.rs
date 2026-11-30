@@ -47,6 +47,8 @@ struct Server {
     interrupted: bool,
     /// What `GET …/inbox` lists.
     inbox: Vec<InboxItem>,
+    /// What `GET …/message` lists for a session; others have no history.
+    history: Vec<(String, serde_json::Value)>,
 }
 
 #[derive(Clone)]
@@ -138,8 +140,10 @@ impl OpenCodeApi for Fake {
     fn set_session_agent(&self, _s: &str, _a: &str) -> impl Future<Output = Result<(), String>> + Send {
         async { Err(UNSCRIPTED.to_string()) }
     }
-    fn session_messages(&self, _s: &str) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
-        async { Ok(serde_json::json!([])) }
+    fn session_messages(&self, session_id: &str) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
+        let server = self.server.lock().unwrap();
+        let v = server.history.iter().find(|(s, _)| s == session_id).map(|(_, h)| h.clone());
+        async move { Ok(v.unwrap_or_else(|| serde_json::json!([]))) }
     }
     fn prompt_async(
         &self,
@@ -795,3 +799,30 @@ async fn a_prompt_that_commits_a_revert_still_reaches_the_chat() {
     })
     .await;
 }
+
+/// A subagent's row in the history names the session it ran in, read from
+/// the tool state's metadata as the live events give it; another tool's
+/// row names none.
+#[tokio::test]
+async fn a_subagents_row_in_the_history_names_its_session() {
+    let history = serde_json::json!([{
+        "id": "msg_a1", "sessionID": SES, "type": "assistant", "time": { "created": 1 },
+        "content": [
+            { "type": "tool", "id": "call_sub", "name": "subagent",
+              "state": { "status": "completed", "input": { "description": "review" },
+                         "content": [{ "type": "text", "text": "done" }],
+                         "metadata": { "sessionID": "ses_child" } } },
+            { "type": "tool", "id": "call_bash", "name": "bash",
+              "state": { "status": "completed", "input": { "command": "ls" }, "content": [],
+                         "metadata": { "sessionID": "ses_other" } } }
+        ]
+    }]);
+    with_worker(|s| s.history.push((SES.to_string(), history)), |r| async move {
+        r.until("the history shows", |r| r.has_line("call_bash")).await;
+        let row = |call: &str| r.lines().into_iter().find(|l| l.contains(call)).unwrap();
+        assert!(row("call_sub").ends_with("\u{1f}review\u{1f}ses_child"), "{}", row("call_sub"));
+        assert!(row("call_bash").ends_with("\u{1f}ls\u{1f}"), "{}", row("call_bash"));
+    })
+    .await;
+}
+

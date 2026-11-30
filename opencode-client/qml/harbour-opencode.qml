@@ -149,8 +149,9 @@ ApplicationWindow {
     // duplicate the final answer.
     readonly property string kPartIdOpen: "[[p:"
     // Inline tool call (mirror of markers.rs): one feed line per tool call,
-    // `[[tool]]<callID>\u001f<name>\u001f<status>\u001f<text>`, replaced in
-    // place as the call moves running → completed/error (TUI-style).
+    // `[[tool]]<callID>\u001f<name>\u001f<status>\u001f<text>\u001f<session>`,
+    // replaced in place as the call moves running → completed/error
+    // (TUI-style). `session` is the child session a subagent runs in, or "".
     readonly property string kToolTag: "[[tool]]"
     // Model switch divider `[[modelswitch]]<provider>\u001f<model>\u001f<variant>`
     // (mirror of opencode-proto MODEL_SWITCH_TAG).
@@ -238,7 +239,8 @@ ApplicationWindow {
         var i = rest.indexOf(app.kArgSep)
         return i < 0 ? rest : rest.substring(0, i)
     }
-    // Field `idx` of an inline tool line body (0=callID, 1=name, 2=status, 3=text).
+    // Field `idx` of an inline tool line body (0=callID, 1=name, 2=status, 3=text,
+    // 4=child session).
     // "Switched to Claude Opus 4.8 · Anthropic · High" for a divider line.
     function modelSwitchText(line) {
         var b = app.stripTs(line)

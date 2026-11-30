@@ -142,6 +142,8 @@ pub const TOOL_CALLED: &str = "session.tool.called";
 pub const TOOL_PROGRESS: &str = "session.tool.progress";
 pub const TOOL_SUCCESS: &str = "session.tool.success";
 pub const TOOL_FAILED: &str = "session.tool.failed";
+/// The tool that starts a subagent in a child session.
+pub const SUBAGENT_TOOL: &str = "subagent";
 pub const COMPACTION_STARTED: &str = "session.compaction.started";
 pub const COMPACTION_DELTA: &str = "session.compaction.delta";
 pub const COMPACTION_ENDED: &str = "session.compaction.ended";

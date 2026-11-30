@@ -397,7 +397,7 @@ pub fn dispatch_v2(
         },
         k::TOOL_PROGRESS => match from_data::<v2::ToolProgressData>(env) {
             Ok(d) => {
-                on_tool_progress_v2(state, &d.id);
+                on_tool_progress_v2(state, stream, &d.id, &env.data);
                 true
             }
             Err(e) => from_data_error(env, &e),
@@ -956,9 +956,10 @@ fn human_session_error_value(error: Option<&serde_json::Value>) -> String {
 
 // v2 tool handlers: same ToolStore transitions as the v1 `on_tool_*`, but the
 // v2 `data` uses `id` (not `callID`) and carries the v1 field-name-independent
-// `input`/`content`/`error` shapes. Each transition (except progress — it
-// fires per output chunk and would spam the feed) also mirrors the new state
+// `input`/`content`/`error` shapes. Each transition also mirrors the new state
 // into QML as a `[[tool]]` line, replace-in-place by callID on the QML side.
+// Progress fires per output chunk and would spam the feed, so it pushes a
+// line only when it first names a subagent's session.
 // v1 fed these rows via `MessagePartUpdated`; the push was lost in the v2 port.
 
 /// Mirror the current ToolStore state of `id` into the QML feed.
@@ -967,6 +968,7 @@ fn push_tool_line(state: &DispatcherState, stream: &StreamState<'_>, id: &str) {
         return;
     };
     let name = state.tools.name_of(id).unwrap_or("");
+    let child_session = state.tools.child_session_of(id).unwrap_or("");
     if let Ok(mut q) = stream.pending.lock() {
         q.push(crate::markers::proto_tool_line(
             now_ms(),
@@ -974,8 +976,20 @@ fn push_tool_line(state: &DispatcherState, stream: &StreamState<'_>, id: &str) {
             name,
             st.ui_status(),
             &st.description(),
+            child_session,
         ));
     }
+}
+
+/// Record the child session a subagent call's event names (`data.metadata`).
+/// Returns whether that changed what the call's row shows.
+fn note_child_session(state: &mut DispatcherState, id: &str, data: &serde_json::Value) -> bool {
+    let name = state.tools.name_of(id).unwrap_or("");
+    let Some(session) = crate::types::v2::message::subagent_session(name, data.get(k::METADATA)) else {
+        return false;
+    };
+    let session = session.to_string();
+    state.tools.set_child_session(id, &session)
 }
 
 fn on_tool_input_started_v2(
@@ -1043,12 +1057,23 @@ fn on_tool_called_v2(
     push_tool_line(state, stream, id);
 }
 
-fn on_tool_progress_v2(state: &mut DispatcherState, id: &str) {
+/// Progress fires per output chunk, so it pushes a row only when it names
+/// the subagent's session for the first time: the row can open it then,
+/// while the subagent still works.
+fn on_tool_progress_v2(
+    state: &mut DispatcherState,
+    stream: &StreamState<'_>,
+    id: &str,
+    data: &serde_json::Value,
+) {
     if state.tools.name_of(id).is_none() {
         return;
     }
     let input = state.tools.input_of(id);
     state.tools.set_state(id, ToolState::Running { input });
+    if note_child_session(state, id, data) {
+        push_tool_line(state, stream, id);
+    }
 }
 
 fn on_tool_success_v2(
@@ -1073,6 +1098,7 @@ fn on_tool_success_v2(
             title,
         },
     );
+    note_child_session(state, id, data);
     push_tool_line(state, stream, id);
 }
 
@@ -1088,6 +1114,7 @@ fn on_tool_failed_v2(
         .map(content_to_string)
         .unwrap_or_default();
     state.tools.set_state(id, ToolState::Error { input, error });
+    note_child_session(state, id, data);
     push_tool_line(state, stream, id);
 }
 
