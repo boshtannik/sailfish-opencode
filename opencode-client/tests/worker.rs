@@ -15,8 +15,9 @@ use opencode_client::api::{InboxUpdate, OpenCodeApi, PromptOptions};
 use opencode_client::bridge::app::OutgoingPrompt;
 use opencode_client::cmd::Cmd;
 use opencode_client::event::dispatcher::DispatcherState;
+use opencode_client::i18n::K_TTS_NO_MODEL_SELECTED;
 use opencode_client::markers::{
-    INBOX_STATE_FAILED, INBOX_STATE_PAUSED, INBOX_STATE_PENDING, MSG_ID_OPEN, RESTORE_DRAFT_TAG, STATUS_BUSY, STATUS_IDLE,
+    CLEAR_FEED_TAG, INBOX_STATE_FAILED, INBOX_STATE_PAUSED, INBOX_STATE_PENDING, MSG_ID_OPEN, RESTORE_DRAFT_TAG, STATUS_BUSY, STATUS_IDLE,
     STATUS_RETRY_PREFIX, TAG_CLOSE, USER_PREFIX,
 };
 use opencode_client::types::v2::form::FormInfo;
@@ -24,6 +25,7 @@ use opencode_client::types::v2::integration::{Attempt, AttemptStatus};
 use opencode_client::types::v2::keys as v2keys;
 use opencode_client::types::v2::permission::{PermissionReplyKind, PermissionRequest, SavedPermission};
 use opencode_client::types::v2::{Delivery, EventEnvelope, InboxItem};
+use opencode_client::voice::{TtsMode, VoiceState};
 use opencode_client::worker::{run_stream, StreamEnd};
 
 const SES: &str = "ses1";
@@ -49,6 +51,10 @@ struct Server {
     inbox: Vec<InboxItem>,
     /// What `GET …/message` lists for a session; others have no history.
     history: Vec<(String, serde_json::Value)>,
+    /// The server's default model, which a session without one is given.
+    default_model: Option<(String, String)>,
+    /// `GET …/session/{id}` answers late, as over a slow link.
+    slow_get_session: bool,
 }
 
 #[derive(Clone)]
@@ -114,7 +120,13 @@ impl OpenCodeApi for Fake {
     }
     fn get_session(&self, session_id: &str) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
         let id = session_id.to_string();
-        async move { Ok(serde_json::json!({ "id": id })) }
+        let slow = self.server.lock().unwrap().slow_get_session;
+        async move {
+            if slow {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Ok(serde_json::json!({ "id": id }))
+        }
     }
     fn fork_session(&self, _s: &str, _m: Option<&str>) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
         async { Err(UNSCRIPTED.to_string()) }
@@ -134,8 +146,13 @@ impl OpenCodeApi for Fake {
     fn session_todo(&self, _s: &str) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
         async { Ok(serde_json::json!([])) }
     }
-    fn set_model(&self, _s: &str, _p: &str, _m: &str, _v: Option<&str>) -> impl Future<Output = Result<(), String>> + Send {
-        async { Err(UNSCRIPTED.to_string()) }
+    fn set_model(&self, session_id: &str, _p: &str, _m: &str, _v: Option<&str>) -> impl Future<Output = Result<(), String>> + Send {
+        self.log(format!("set_model:{session_id}"));
+        async { Ok(()) }
+    }
+    fn default_model(&self) -> impl Future<Output = Result<Option<(String, String)>, String>> + Send {
+        let m = self.server.lock().unwrap().default_model.clone();
+        async move { Ok(m) }
     }
     fn set_session_agent(&self, _s: &str, _a: &str) -> impl Future<Output = Result<(), String>> + Send {
         async { Err(UNSCRIPTED.to_string()) }
@@ -227,6 +244,9 @@ struct Rig {
     status: Arc<StdMutex<String>>,
     inbox: Arc<StdMutex<String>>,
     tools: Arc<StdMutex<String>>,
+    /// The id QML reads as the shown session.
+    current: Arc<StdMutex<String>>,
+    voice: Arc<VoiceState>,
 }
 
 impl Rig {
@@ -365,6 +385,8 @@ where
         status: s(),
         inbox: s(),
         tools: s(),
+        current: s(),
+        voice: VoiceState::with_status(s()),
     };
     let worker = run_stream(
         fake,
@@ -374,13 +396,13 @@ where
         rig.status.clone(),
         s(),
         rig.commands.clone(),
-        s(),
+        rig.current.clone(),
         Arc::new(StdMutex::new(false)),
         Arc::new(StdMutex::new(0)),
         s(),
         s(),
         s(),
-        opencode_client::voice::VoiceState::with_status(s()),
+        rig.voice.clone(),
         rig.tools.clone(),
         s(),
         s(),
@@ -430,7 +452,7 @@ async fn opening_and_sending_at_once_reads_the_new_inbox_first() {
         {
             let mut c = r.commands.lock().unwrap();
             let mut p = r.prompts.lock().unwrap();
-            c.push(Cmd::Open { id: "ses2".into() }.to_value().to_string());
+            c.push(Cmd::Open { id: "ses2".into(), child: false }.to_value().to_string());
             p.push(OutgoingPrompt::from_qml("hello", "").unwrap());
         }
         r.until("the prompt is sent", |r| r.calls().iter().any(|c| c == "prompt:ses2")).await;
@@ -826,6 +848,191 @@ async fn a_subagents_row_in_the_history_names_its_session() {
     .await;
 }
 
+/// What the worker remembers as the session to resume on the next start.
+fn remembered_session() -> Option<String> {
+    let home = std::env::var_os("HOME")?;
+    std::fs::read_to_string(std::path::Path::new(&home).join(".local/share/harbour-opencode/last_session")).ok()
+}
+
+/// A subagent's session opened from its parent's row is shown like any
+/// session, but the app keeps resuming the parent: the page that shows the
+/// child is gone on the next start.
+#[tokio::test]
+async fn a_child_session_is_shown_but_not_remembered() {
+    let history = serde_json::json!([{
+        "id": "msg_c1", "sessionID": "ses_child", "type": "assistant", "time": { "created": 1 },
+        "content": [{ "type": "text", "text": "the subagent's answer" }]
+    }]);
+    with_worker(|s| s.history.push(("ses_child".to_string(), history)), |r| async move {
+        r.command(Cmd::Open { id: SES.into(), child: false });
+        r.until("the session is remembered", |_| remembered_session().as_deref() == Some(SES)).await;
+        r.command(Cmd::Open { id: "ses_child".into(), child: true });
+        r.until("the child's history shows", |r| r.has_line("the subagent's answer")).await;
+        assert_eq!(remembered_session().as_deref(), Some(SES));
+    })
+    .await;
+}
+
+/// A reconnect reloads the remembered session, the one under a subagent's
+/// page, and QML then opens the page's session again. Whenever the reloaded
+/// lines reach QML, the opened session's history replaces them.
+#[tokio::test]
+async fn an_opened_session_replaces_what_the_chat_showed() {
+    let history = serde_json::json!([{
+        "id": "msg_c1", "sessionID": "ses_child", "type": "assistant", "time": { "created": 1 },
+        "content": [{ "type": "text", "text": "the subagent's answer" }]
+    }]);
+    with_worker(|s| s.history.push(("ses_child".to_string(), history)), |r| async move {
+        r.command(Cmd::Open { id: "ses_child".into(), child: true });
+        r.until("the child's history shows", |r| r.has_line("the subagent's answer")).await;
+        let lines = r.lines();
+        let clear = lines.iter().rposition(|l| l == CLEAR_FEED_TAG).expect("the feed is cleared");
+        assert!(clear < position(&lines, "the subagent's answer"), "{lines:?}");
+    })
+    .await;
+}
+
+/// The subagent's session is shown read-only: a prompt that reaches the
+/// worker anyway (dictation on the cover, say) is refused with an error
+/// line, not sent to the subagent. Back on the parent, sending works again.
+#[tokio::test]
+async fn a_prompt_is_refused_while_a_child_is_shown() {
+    with_worker(|_| {}, |r| async move {
+        r.command(Cmd::Open { id: "ses_child".into(), child: true });
+        r.prompt("meant for the parent");
+        r.until("the refusal shows", |r| r.has_line("Prompt error")).await;
+        assert!(r.server.lock().unwrap().prompts.is_empty());
+        let draft = format!("{RESTORE_DRAFT_TAG}meant for the parent");
+        assert!(r.lines().contains(&draft), "its text goes back to the chat's field: {:?}", r.lines());
+        r.command(Cmd::Open { id: SES.into(), child: false });
+        r.prompt("hello");
+        r.until("the prompt is sent", |r| !r.server.lock().unwrap().prompts.is_empty()).await;
+        assert_eq!(r.server.lock().unwrap().prompts, vec![(SES.to_string(), "hello".to_string())]);
+    })
+    .await;
+}
+
+/// Showing a subagent's session writes nothing to it: a session without a
+/// model keeps none, where a session opened in the chat gets the default.
+#[tokio::test]
+async fn a_child_session_is_not_given_a_model() {
+    with_worker(|s| s.default_model = Some(("prov".into(), "mod".into())), |r| async move {
+        r.command(Cmd::Open { id: "ses_child".into(), child: true });
+        r.command(Cmd::Open { id: "ses2".into(), child: false });
+        r.until("the chat session gets the default", |r| r.calls().iter().any(|c| c == "set_model:ses2")).await;
+        assert!(!r.calls().iter().any(|c| c == "set_model:ses_child"), "{:?}", r.calls());
+    })
+    .await;
+}
+
+/// QML reads the shown session's id to know which session a tapped row
+/// belongs to, so the id names the new session before any of its history
+/// shows, however slow the calls that follow the history are.
+#[tokio::test]
+async fn an_opened_session_is_named_before_its_history_shows() {
+    let history = serde_json::json!([{
+        "id": "msg_b1", "sessionID": "ses2", "type": "assistant", "time": { "created": 1 },
+        "content": [{ "type": "text", "text": "ses2's answer" }]
+    }]);
+    with_worker(|s| { s.history.push(("ses2".to_string(), history)); s.slow_get_session = true; }, |r| async move {
+        r.command(Cmd::Open { id: "ses2".into(), child: false });
+        loop {
+            let current = r.current.lock().unwrap().clone();
+            if r.has_line("ses2's answer") {
+                assert_eq!(current, "ses2", "the history shows under the previous session's id");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+/// QML drops the chat on the clear and shows what follows it. Cleared while
+/// the history is still being fetched, the chat would show empty in
+/// between, so the clear comes with the history, in the same drain.
+#[tokio::test]
+async fn an_opened_session_replaces_the_chat_without_showing_it_empty() {
+    let history = serde_json::json!([{
+        "id": "msg_b1", "sessionID": "ses2", "type": "assistant", "time": { "created": 1 },
+        "content": [{ "type": "text", "text": "ses2's answer" }]
+    }]);
+    with_worker(|s| { s.history.push(("ses2".to_string(), history)); s.slow_get_session = true; }, |r| async move {
+        let clears = || r.lines().iter().filter(|l| *l == CLEAR_FEED_TAG).count();
+        let before = clears();
+        for child in [false, true] {
+            r.command(Cmd::Open { id: "ses2".into(), child });
+            // get_session answers after 500 ms: the history is not in yet.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(clears(), before, "cleared before the history came: {:?}", r.lines());
+            r.until("the history shows", |r| r.has_line("ses2's answer")).await;
+            let lines = r.lines();
+            let at = lines.iter().rposition(|l| l == CLEAR_FEED_TAG).expect("the chat is cleared");
+            assert!(lines[at + 1].contains("ses2's answer"), "{lines:?}");
+            r.pending.lock().unwrap().clear();
+        }
+    })
+    .await;
+}
+
+/// QML plays the "agent finished" sound when the status goes from busy to
+/// idle. Once the shown id names the opened session, the status must be
+/// that session's: the previous one's, read under the new id, would turn a
+/// switch between a working and an idle session into a finish.
+#[tokio::test]
+async fn an_opened_sessions_status_comes_with_its_id() {
+    with_worker(|s| s.slow_get_session = true, |r| async move {
+        r.started().await;
+        r.busy().await;
+        for (id, child, want) in [("ses_child", true, STATUS_IDLE), (SES, false, STATUS_BUSY)] {
+            r.command(Cmd::Open { id: id.into(), child });
+            loop {
+                let current = r.current.lock().unwrap().clone();
+                let status = r.status();
+                if current == id {
+                    assert_eq!(status, want, "{id} is shown with the other session's status");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    })
+    .await;
+}
+
+/// The server stores a running subagent call without the session it runs
+/// in: only the live progress names it. A chat reloaded while the subagent
+/// still works (a swipe back from its page) keeps the row's way in, from
+/// what the live progress said.
+#[tokio::test]
+async fn a_running_subagents_row_keeps_its_session_over_a_reload() {
+    let history = serde_json::json!([{
+        "id": "msg_a1", "sessionID": SES, "type": "assistant", "time": { "created": 1 },
+        "content": [
+            { "type": "tool", "id": "call_sub", "name": "subagent",
+              "state": { "status": "running", "input": { "description": "review" }, "metadata": {} } }
+        ]
+    }]);
+    with_worker(|s| s.history.push((SES.to_string(), history)), |r| async move {
+        let call = |extra: serde_json::Value| {
+            let mut v = serde_json::json!({ "sessionID": SES, "assistantMessageID": "msg_a1", "id": "call_sub" });
+            for (key, value) in extra.as_object().unwrap() {
+                v[key] = value.clone();
+            }
+            v
+        };
+        r.send(v2keys::TOOL_INPUT_STARTED, call(serde_json::json!({ "name": "subagent" })));
+        r.send(v2keys::TOOL_PROGRESS, call(serde_json::json!({ "metadata": { "sessionID": "ses_child", "status": "running" } })));
+        r.until("the progress names the session", |r| r.has_line("\u{1f}ses_child")).await;
+        let before = r.lines().len();
+        r.command(Cmd::Open { id: SES.into(), child: false });
+        r.until("the chat is reloaded", |r| r.lines()[before..].iter().any(|l| l.contains("call_sub"))).await;
+        let row = r.lines()[before..].iter().find(|l| l.contains("call_sub")).unwrap().clone();
+        assert!(row.ends_with("\u{1f}review\u{1f}ses_child"), "{row}");
+    })
+    .await;
+}
+
 /// A subagent call the history stores as running, as `SES` holds it.
 fn running_subagent_history() -> serde_json::Value {
     serde_json::json!([{
@@ -845,8 +1052,8 @@ fn on_call_sub(extra: serde_json::Value) -> serde_json::Value {
     v
 }
 
-/// A call that runs while its chat is (re)loaded, as after a switch to
-/// another chat and back, is known from the history: its end updates the
+/// A call that runs while its chat is (re)loaded, as after a swipe back
+/// from the subagent's page, is known from the history: its end updates the
 /// row, which would otherwise spin on.
 #[tokio::test]
 async fn a_call_running_in_the_loaded_history_shows_its_end() {
@@ -859,6 +1066,93 @@ async fn a_call_running_in_the_loaded_history_shows_its_end() {
             r.has_line("call_sub\u{1f}subagent\u{1f}completed\u{1f}review\u{1f}ses_child")
         })
         .await;
+    })
+    .await;
+}
+
+/// The progress that names a subagent's session comes once, as the
+/// subagent starts. A chat loaded before it gets the way in from it.
+#[tokio::test]
+async fn a_subagent_started_after_its_chat_loaded_can_be_opened() {
+    with_worker(|s| s.history.push((SES.to_string(), running_subagent_history())), |r| async move {
+        r.until("the history shows", |r| r.has_line("call_sub")).await;
+        r.send(v2keys::TOOL_PROGRESS, on_call_sub(serde_json::json!({
+            "metadata": { "sessionID": "ses_child", "status": "running" } })));
+        r.until("the row can open the subagent", |r| r.has_line("\u{1f}review\u{1f}ses_child")).await;
+    })
+    .await;
+}
+
+/// A subagent that starts while its parent's chat is not shown can be
+/// opened from the parent's row once the parent is shown.
+#[tokio::test]
+async fn a_subagent_started_while_another_chat_is_shown_can_be_opened() {
+    with_worker(|s| s.history.push((SES.to_string(), running_subagent_history())), |r| async move {
+        r.command(Cmd::Open { id: "ses2".into(), child: false });
+        r.until("the other chat is shown", |r| *r.current.lock().unwrap() == "ses2").await;
+        r.send(v2keys::TOOL_PROGRESS, on_call_sub(serde_json::json!({
+            "metadata": { "sessionID": "ses_child", "status": "running" } })));
+        let before = r.lines().len();
+        r.command(Cmd::Open { id: SES.into(), child: false });
+        r.until("the parent is reloaded", |r| r.lines()[before..].iter().any(|l| l.contains("call_sub"))).await;
+        let row = r.lines()[before..].iter().find(|l| l.contains("call_sub")).unwrap().clone();
+        assert!(row.ends_with("\u{1f}review\u{1f}ses_child"), "{row}");
+    })
+    .await;
+}
+
+/// Call ids are the model provider's, and another session's call may have
+/// the same one: a row leads only to the subagent its own session started.
+#[tokio::test]
+async fn a_row_does_not_lead_to_another_sessions_subagent() {
+    with_worker(|s| s.history.push((SES.to_string(), running_subagent_history())), |r| async move {
+        r.send(v2keys::TOOL_PROGRESS, on_call_sub(serde_json::json!({
+            "sessionID": "ses2", "metadata": { "sessionID": "ses_theirs", "status": "running" } })));
+        r.send(v2keys::TOOL_PROGRESS, on_call_sub(serde_json::json!({
+            "metadata": { "sessionID": "ses_child", "status": "running" } })));
+        r.send(v2keys::TOOL_PROGRESS, on_call_sub(serde_json::json!({
+            "sessionID": "ses3", "metadata": { "sessionID": "ses_theirs", "status": "running" } })));
+        r.until("the row can open the subagent", |r| r.has_line("\u{1f}review\u{1f}ses_child")).await;
+        let before = r.lines().len();
+        r.command(Cmd::Open { id: SES.into(), child: false });
+        r.until("the chat is reloaded", |r| r.lines()[before..].iter().any(|l| l.contains("call_sub"))).await;
+        let row = r.lines()[before..].iter().find(|l| l.contains("call_sub")).unwrap().clone();
+        assert!(row.ends_with("\u{1f}review\u{1f}ses_child"), "{row}");
+    })
+    .await;
+}
+
+/// With answers read aloud, a subagent's are not: its page is for reading
+/// along. Those of the user's own chat are, after it too.
+#[tokio::test]
+async fn a_subagents_answers_are_not_read_aloud() {
+    // No voice model is chosen, so reading aloud shows this line instead.
+    let spoken = |r: &Rig| r.lines().iter().filter(|l| l.contains(K_TTS_NO_MODEL_SELECTED)).count();
+    with_worker(|_| {}, |r| async move {
+        *r.voice.tts_mode.lock().unwrap() = TtsMode::Auto;
+        let answer = |session: &str, message: &str, text: &str| {
+            let on = |extra: serde_json::Value| {
+                let mut v = serde_json::json!({ "sessionID": session, "assistantMessageID": message, "ordinal": 0 });
+                for (key, value) in extra.as_object().unwrap() {
+                    v[key] = value.clone();
+                }
+                v
+            };
+            r.send(v2keys::STEP_STARTED, on(serde_json::json!({})));
+            r.send(v2keys::TEXT_STARTED, on(serde_json::json!({})));
+            r.send(v2keys::TEXT_DELTA, on(serde_json::json!({ "delta": text })));
+            r.send(v2keys::TEXT_ENDED, on(serde_json::json!({ "text": text })));
+            r.send(v2keys::EXECUTION_SUCCEEDED, serde_json::json!({ "sessionID": session }));
+        };
+        r.command(Cmd::Open { id: "ses_child".into(), child: true });
+        r.until("the child is shown", |r| *r.current.lock().unwrap() == "ses_child").await;
+        answer("ses_child", "msg_c", "the subagent's answer");
+        r.until("the subagent's answer shows", |r| r.has_line("the subagent's answer")).await;
+        r.command(Cmd::Open { id: SES.into(), child: false });
+        r.until("the chat is shown", |r| *r.current.lock().unwrap() == SES).await;
+        assert_eq!(spoken(&r), 0, "{:?}", r.lines());
+        answer(SES, "msg_p", "the chat's answer");
+        r.until("the chat's answer is read aloud", |r| spoken(r) > 0).await;
     })
     .await;
 }

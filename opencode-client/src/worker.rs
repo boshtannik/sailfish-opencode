@@ -176,11 +176,19 @@ struct TurnState<'a> {
     last_reasoning_push: &'a mut u64,
     last_answer_push: &'a mut u64,
     current_session: Option<&'a str>,
+    shown_child: bool,
     pending: &'a Arc<std::sync::Mutex<Vec<String>>>,
     voice: &'a Arc<voice::VoiceState>,
 }
 
 impl<'a> TurnState<'a> {
+    /// Whether to read answers aloud as they end. A subagent's are only
+    /// shown: what is read aloud is the user's own chat.
+    fn speaks_answers(&self) -> bool {
+        let mode = self.voice.tts_mode.lock().map(|m| *m).unwrap_or_default();
+        mode == voice::TtsMode::Auto && !self.shown_child
+    }
+
     /// v2 terminal streaming events: `session.text.ended` / `session.reasoning.ended`
     /// carry the final text of one block (v1 delivered the same at
     /// `message.part.updated`; hence the shared accumulator semantics).
@@ -216,8 +224,7 @@ impl<'a> TurnState<'a> {
                             &key,
                         ));
                     }
-                    let tts_mode = self.voice.tts_mode.lock().map(|m| *m).unwrap_or_default();
-                    if tts_mode == voice::TtsMode::Auto
+                    if self.speaks_answers()
                         && self.current_session == Some(d.session_id.as_str())
                         && !self.voice.dictating()
                         && self.spoken_parts.insert(key.clone())
@@ -327,8 +334,7 @@ impl<'a> TurnState<'a> {
                     q.push(proto_line(now_ms(), text.trim_end()));
                 }
             }
-            let tts_mode = self.voice.tts_mode.lock().map(|m| *m).unwrap_or_default();
-            if tts_mode == voice::TtsMode::Auto && !aborted {
+            if self.speaks_answers() && !aborted {
                 for pid in self.text_order.iter() {
                     if self.spoken_parts.contains(pid) || self.voice.dictating() {
                         continue;
@@ -406,6 +412,9 @@ pub async fn run_stream<A: api::OpenCodeApi>(
     // Accumulate assistant text parts by part.id (see example full_cycle).
     let mut parts: std::collections::HashMap<String, String> = Default::default();
     let mut current_session: Option<String> = None;
+    // The shown session is a subagent's, opened from its parent's tool row:
+    // shown read-only, so nothing is sent to it or set on it.
+    let mut shown_child = false;
     // Per-session agent mode (build/plan) as chosen in the UI. Must be re-sent
     // on every prompt: the server resets the session agent to "build" when a
     // prompt arrives without an agent, which silently disables plan mode.
@@ -560,6 +569,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                 last_reasoning_push: &mut last_reasoning_push,
                 last_answer_push: &mut last_answer_push,
                 current_session: current_session.as_deref(),
+                shown_child,
                 pending: &worker_pending,
                 voice: &voice,
             }
@@ -681,10 +691,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     *g = false;
                                 }
                                 clear_tools(&dispatcher, &tools).await;
-                                if let Ok(mut q) = worker_pending.lock() {
-                                    q.push(CLEAR_FEED_TAG.to_string());
-                                }
-                                load_history(&client, &sid, &worker_pending, &dispatcher).await;
+                                load_history(&client, &sid, &worker_pending, &dispatcher, true).await;
                                 refresh_sessions(&client, &sessions, &dispatcher).await;
                                 refresh_todo(&client, &sid, &todos).await;
                             } else {
@@ -733,6 +740,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             Ok(sess) => match sess["id"].as_str() {
                                 Some(id) => {
                                     log::info!("new session: {id}");
+                                    shown_child = false;
                                         // FIXME: Batches of similar calls - maybe move centralize
                                         // into function like clean(vec![PARTS, REASONINGS,
                                         // REASONING_ORDER, TEXT_LIVE, TEXT_ORDER])?
@@ -784,13 +792,22 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             },
                             Err(e) => log::error!("new_session: {e}"),
                         },
-                        Cmd::Open { id } => {
+                        Cmd::Open { id, child } => {
                             if id.is_empty() {
                                 continue;
                             }
-                            log::info!("open session: {id}");
+                            log::info!("open session: {id} (child: {child})");
                             current_session = Some(id.to_string());
-                            persist_last_session(Some(id.as_str()));
+                            // The status first: QML reads a busy-to-idle change
+                            // under one id as that session's run finishing.
+                            sync_status_from_fsm(&dispatcher, &status, current_session.as_deref()).await;
+                            // Before the history: QML takes a tapped row to
+                            // belong to the session this id names.
+                            set_current_session(&current_session_shared, &current_session);
+                            shown_child = *child;
+                            if !child {
+                                persist_last_session(Some(id.as_str()));
+                            }
                             parts.clear();
                             assistant_messages.clear();
                             compaction_messages.clear();
@@ -808,10 +825,16 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 *g = false;
                             }
                             clear_tools(&dispatcher, &tools).await;
-                            load_history(&client, id, &worker_pending, &dispatcher).await;
-                            ensure_session_model(&client, id, &dispatcher).await;
+                            // The clear also drops lines of the session shown
+                            // before that are still on their way to QML: a
+                            // reconnect reloads the session under a subagent's
+                            // page just before QML opens the page's session
+                            // again.
+                            load_history(&client, id, &worker_pending, &dispatcher, true).await;
+                            if !child {
+                                ensure_session_model(&client, id, &dispatcher).await;
+                            }
                             refresh_sessions(&client, &sessions, &dispatcher).await;
-                            set_current_session(&current_session_shared, &current_session);
                             // The token belongs to the session now on screen:
                             // show ITS turn state (it may still be working in
                             // the background) rather than a guessed idle.
@@ -826,6 +849,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 Ok(sess) => match sess["id"].as_str() {
                                     Some(new_id) => {
                                         log::info!("fork {id} -> {new_id}");
+                                        shown_child = false;
                                         current_session = Some(new_id.to_string());
                                         persist_last_session(Some(new_id));
                                         parts.clear();
@@ -844,7 +868,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                             *g = false;
                                         }
                                         clear_tools(&dispatcher, &tools).await;
-                                        load_history(&client, new_id, &worker_pending, &dispatcher).await;
+                                        load_history(&client, new_id, &worker_pending, &dispatcher, false).await;
                                         ensure_session_model(&client, new_id, &dispatcher).await;
                                         refresh_sessions(&client, &sessions, &dispatcher).await;
                                         set_current_session(&current_session_shared, &current_session);
@@ -878,7 +902,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     spoken_parts.clear();
                                     last_answer_push = 0;
                                     clear_tools(&dispatcher, &tools).await;
-                                    load_history(&client, id, &worker_pending, &dispatcher).await;
+                                    load_history(&client, id, &worker_pending, &dispatcher, false).await;
                                     set_server_status(&status, &markers::ServerConnectionStatus::Idle);
                                     refresh_todo(&client, id, &todos).await;
                                 }
@@ -906,7 +930,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     spoken_parts.clear();
                                     last_answer_push = 0;
                                     clear_tools(&dispatcher, &tools).await;
-                                    load_history(&client, id, &worker_pending, &dispatcher).await;
+                                    load_history(&client, id, &worker_pending, &dispatcher, false).await;
                                     set_server_status(&status, &markers::ServerConnectionStatus::Idle);
                                 }
                                 Err(e) => log::error!("unrevert_session: {e}"),
@@ -1480,6 +1504,14 @@ pub async fn run_stream<A: api::OpenCodeApi>(
 
                 for prompt in worker_prompts.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
                     log::info!("QML prompt: {:?} ({} attachment(s))", prompt.text, prompt.files.len());
+                    if shown_child {
+                        log::error!("prompt refused: the shown session is a subagent's");
+                        if let Ok(mut q) = worker_pending.lock() {
+                            q.push(svc_line(now_ms(), i18n::K_PROMPT_ERROR, &["a subagent's session is read-only".to_string()]));
+                            q.push(format!("{RESTORE_DRAFT_TAG}{}", prompt.text));
+                        }
+                        continue;
+                    }
                     // A send can land mid-turn: remember whether a run was
                     // already going, so a failed send does not end it on screen.
                     let was_running = match current_session.as_deref() {
@@ -1920,6 +1952,8 @@ struct RunningCall {
     id: String,
     name: String,
     state: ToolState,
+    /// Empty when no subagent session is known.
+    child_session: String,
 }
 
 /// A v2 history rendered for the chat.
@@ -1937,9 +1971,13 @@ struct HistoryV2 {
 /// the same feed lines the v1 `load_history` path emits: user bubbles, `[[think]]`
 /// reasoning bubbles, answer text, inline tool rows and compaction notices.
 /// `revert_id` hides the reverted tail (id >= boundary) exactly as in v1.
+///
+/// `subagent_sessions`: the session each of its subagent calls was seen to
+/// start live, for a call the history stores while it still runs (without one).
 fn history_lines_v2(
     arr: &[serde_json::Value],
     revert_id: Option<&str>,
+    subagent_sessions: &std::collections::HashMap<String, String>,
 ) -> HistoryV2 {
     use opencode_client::types::v2::message::{
         subagent_session, CompactionStatus, Content, MessageBody, MessageInfo,
@@ -1991,13 +2029,22 @@ fn history_lines_v2(
                         }
                         Content::Tool { id, name, state, .. } => {
                             if !id.is_empty() {
+                                let child_session = subagent_session(name, state.metadata())
+                                    .or_else(|| {
+                                        if name == v2keys::SUBAGENT_TOOL {
+                                            subagent_sessions.get(id.as_str()).map(String::as_str)
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .unwrap_or("");
                                 tool_lines.push(proto_tool_line(
                                     created,
                                     id,
                                     name,
                                     state.ui_status(),
                                     &state.description(),
-                                    subagent_session(name, state.metadata()).unwrap_or(""),
+                                    child_session,
                                 ));
                                 let live = match state {
                                     V2ToolState::Streaming { .. } => {
@@ -2013,6 +2060,7 @@ fn history_lines_v2(
                                         id: id.clone(),
                                         name: name.clone(),
                                         state: live,
+                                        child_session: child_session.to_string(),
                                     });
                                 }
                             }
@@ -2074,11 +2122,16 @@ fn history_lines_v2(
 }
 
 /// Load session history (info/parts pairs) and push strings to QML queue.
+///
+/// `clear_feed` puts `[[clearfeed]]` in front of the history, under the same
+/// lock: QML drains both in one poll, so the chat it replaces never shows
+/// empty while the history is fetched. A failed fetch still clears it.
 async fn load_history(
     client: &impl api::OpenCodeApi,
     session_id: &str,
     pending: &Arc<std::sync::Mutex<Vec<String>>>,
     dispatcher: &event::dispatcher::SharedState,
+    clear_feed: bool,
 ) {
     // Revert boundary: messages with `id >= revert.messageID` are hidden. The
     // server does not flag them — it only records the boundary on the session
@@ -2111,8 +2164,9 @@ async fn load_history(
                 .map(|e| e.get(keys::INFO).is_none() && e.get(keys::TYPE).is_some())
                 .unwrap_or(false);
             if is_v2 {
+                let known = dispatcher.lock().await.subagent_sessions.get(session_id).cloned().unwrap_or_default();
                 let HistoryV2 { lines, model, running_calls } =
-                    history_lines_v2(&arr, revert_id.as_deref());
+                    history_lines_v2(&arr, revert_id.as_deref(), &known);
                 log::info!("история сессии {session_id} (v2): {} строк", lines.len());
                 let mut st = dispatcher.lock().await;
                 // Remember the model the history reveals (the source of truth on
@@ -2122,10 +2176,16 @@ async fn load_history(
                     st.session_models.insert(session_id.to_string(), m);
                 }
                 for c in running_calls {
-                    st.tools.upsert(c.id, c.name, c.state);
+                    st.tools.upsert(c.id.clone(), c.name, c.state);
+                    if !c.child_session.is_empty() {
+                        st.tools.set_child_session(&c.id, &c.child_session);
+                    }
                 }
                 drop(st);
                 if let Ok(mut q) = pending.lock() {
+                    if clear_feed {
+                        q.push(CLEAR_FEED_TAG.to_string());
+                    }
                     q.extend(lines);
                 }
                 return;
@@ -2244,10 +2304,20 @@ async fn load_history(
             }
             log::info!("история сессии {session_id}: {} строк", lines.len());
             if let Ok(mut q) = pending.lock() {
+                if clear_feed {
+                    q.push(CLEAR_FEED_TAG.to_string());
+                }
                 q.extend(lines);
             }
         }
-        Err(e) => log::error!("session_messages: {e}"),
+        Err(e) => {
+            log::error!("session_messages: {e}");
+            if clear_feed {
+                if let Ok(mut q) = pending.lock() {
+                    q.push(CLEAR_FEED_TAG.to_string());
+                }
+            }
+        }
     }
 }
 
@@ -2409,7 +2479,7 @@ async fn resume_last_session(
     *current_session = Some(sid.clone());
     persist_last_session(Some(&sid));
     set_current_session(current_session_shared, &*current_session);
-    load_history(client, &sid, pending, dispatcher).await;
+    load_history(client, &sid, pending, dispatcher, false).await;
     ensure_session_model(client, &sid, dispatcher).await;
     // History may have revealed the session's model (v2): republish the list so
     // the sessions/picker show it right away.

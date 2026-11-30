@@ -34,6 +34,9 @@ ApplicationWindow {
     ListModel { id: chatModel }
     property alias chatModel: chatModel
     onMessagesChanged: app.syncModel(app.messages)
+    // The model `messages` is mirrored into: the chat's, or the top subagent
+    // page's. Each page below keeps the lines it showed (see openSubsession).
+    property var feedTarget: chatModel
 
     // Mirror the plain `messages` array into the ListModel incrementally:
     // update changed items in place (setProperty), append the tail, drop the
@@ -41,14 +44,15 @@ ApplicationWindow {
     // whole array model, which resets to the top on every update.
     function syncModel(next) {
         var n = next.length
-        while (chatModel.count > n)
-            chatModel.remove(chatModel.count - 1)
+        var m = app.feedTarget
+        while (m.count > n)
+            m.remove(m.count - 1)
         for (var i = 0; i < n; i++) {
-            if (i < chatModel.count) {
-                if (chatModel.get(i).text !== next[i])
-                    chatModel.setProperty(i, "text", next[i])
+            if (i < m.count) {
+                if (m.get(i).text !== next[i])
+                    m.setProperty(i, "text", next[i])
             } else {
-                chatModel.append({ "text": next[i] })
+                m.append({ "text": next[i] })
             }
         }
     }
@@ -138,9 +142,9 @@ ApplicationWindow {
     // A cancelled prompt's text, back to the composer (`[[draft]]<text>`).
     readonly property string kRestoreDraftTag: "[[draft]]"
     // Control line `[[clearfeed]]`: drop the whole visible transcript. The
-    // worker emits it just before re-loading a session's history after the
-    // server reported the session was compacted, so the reloaded history
-    // replaces the feed instead of being appended to it.
+    // worker emits it just before loading a session's history, on an open
+    // and after the server reported the session was compacted, so the
+    // loaded history replaces the feed instead of being appended to it.
     readonly property string kClearFeedTag: "[[clearfeed]]"
     // Live-line part-id marker (mirror of markers.rs PART_ID_OPEN): a live
     // answer/reasoning line ends with `[[p:<partID>]]`. QML edits the bubble
@@ -153,6 +157,8 @@ ApplicationWindow {
     // replaced in place as the call moves running → completed/error
     // (TUI-style). `session` is the child session a subagent runs in, or "".
     readonly property string kToolTag: "[[tool]]"
+    // The tool that starts a subagent (mirror of keys::SUBAGENT_TOOL).
+    readonly property string kSubagentTool: "subagent"
     // Model switch divider `[[modelswitch]]<provider>\u001f<model>\u001f<variant>`
     // (mirror of opencode-proto MODEL_SWITCH_TAG).
     readonly property string kModelSwitchTag: "[[modelswitch]]"
@@ -443,6 +449,9 @@ ApplicationWindow {
 
     // For detecting the "agent busy → free" transition.
     property bool wasBusy: false
+    // The session a subagent page's open or close switched to, until the
+    // worker shows it: till then the status read is the previous session's.
+    property string awaitedSession: ""
 
     // System sounds for notifications (scanned by the worker, `[{name,path}]`).
     property var sounds: []
@@ -808,17 +817,27 @@ ApplicationWindow {
 
     function poll() {
         bridge.gui_mark("start")
+        // The id before the status: the worker publishes a session's status
+        // before its id, so a status read under the awaited id is its own.
+        var settled = app.awaitedSession === ""
+                || bridge.current_session_id() === app.awaitedSession
+        if (settled)
+            app.awaitedSession = ""
         var st = bridge.status_text()
         if (st !== undefined && st !== "")
             app.statusText = st
         app.compactionActive = bridge.compaction_active()
-        if (app.statusBase(app.statusText) === "busy") {
+        if (!settled) {
+            // Still the previous session's status: no run started or ended.
+        } else if (app.statusBase(app.statusText) === "busy") {
             if (!app.wasBusy)
                 app.livePartId = ""
             app.wasBusy = true
         } else if (app.wasBusy) {
             app.wasBusy = false
-            app.notifyAgentFinished()
+            // A subagent's page shows the subagent's own status.
+            if (!app.showingSubsession)
+                app.notifyAgentFinished()
         }
         var msgs = bridge.drain_messages()
         if (msgs !== "" && msgs !== undefined && msgs !== null)
@@ -936,7 +955,10 @@ ApplicationWindow {
                     if (app.lineIs(line, app.kSttTag)) {
                         var text = line.substring(app.kSttTag.length).replace(/^\s+/, "")
                         if (text !== "") {
-                            if (app.inputMode === "voice" || app.sendImmediately) {
+                            // Under a subagent's page the text goes to the
+                            // chat's field: the shown session is read-only.
+                            if ((app.inputMode === "voice" || app.sendImmediately)
+                                    && !app.showingSubsession) {
                                 bridge.send_prompt(text, app.deliveryNow())
                             } else {
                                 app.dictated(text)
@@ -974,8 +996,8 @@ ApplicationWindow {
                     }
 
                     // Control line: drop the transcript (`[[clearfeed]]`). The
-                    // worker emits it before re-loading history after a
-                    // compaction, so the reloaded feed starts from scratch.
+                    // worker emits it before loading a session's history, so
+                    // the loaded feed starts from scratch.
                     if (app.lineIs(bodyTmp, app.kClearFeedTag)) {
                         acc = []
                         accMutated = true
@@ -986,7 +1008,9 @@ ApplicationWindow {
                     // in place as the call moves running → completed/error
                     // (TUI-style inline tools in the transcript).
                     if (app.lineIs(bodyTmp, app.kToolTag)) {
-                        if (app.toolCalls === "hide")
+                        // A subagent's row stays: it opens the subagent's session.
+                        if (app.toolCalls === "hide"
+                                && app.toolField(line, 1) !== app.kSubagentTool)
                             continue
                         var toolId = app.toolCallId(line)
                         if (toolId !== "") {
@@ -1062,6 +1086,10 @@ ApplicationWindow {
         var cid = bridge.current_session_id()
         if (cid !== undefined && cid !== null && cid !== app.currentSessionId) {
             app.currentSessionId = cid
+            // A reconnect resumes the remembered session, the one under the
+            // subagent pages: show the top page's session again.
+            if (app.sessionTrail.length > 0 && cid === app.sessionTrail[0])
+                bridge.open_child_session(app.sessionTrail[app.sessionTrail.length - 1])
             // A new session became active — apply the mode saved for it
             // (Build/Plan) if any; sessions without a saved choice live
             // in the server's default mode.
@@ -1464,6 +1492,60 @@ ApplicationWindow {
         app.messages = []
         bridge.open_session(id)
         app.requestPage(2)
+    }
+
+    // The sessions shown while subagent pages are pushed: the chat's session
+    // first, then one per page, the top page's last. Empty without pages.
+    property var sessionTrail: []
+    readonly property bool showingSubsession: sessionTrail.length > 0
+    // Per pushed page, the feed below it: `{ model, lines }`, the top page's
+    // last. The model keeps showing those lines while the page is up.
+    property var feedTrail: []
+
+    // Push a subagent's session (tapped on its parent's tool row) as a
+    // read-only page. It is shown without being remembered for resume.
+    function openSubsession(id, title) {
+        var trail = app.sessionTrail
+        // A second tap while the page slides in; a push then may be refused.
+        if (id === "" || pageStack.busy || (trail.length > 0 && trail[trail.length - 1] === id))
+            return
+        var page = pageStack.push(Qt.resolvedUrl("pages/SubSessionPage.qml"),
+                                  { appWindow: app, sessionId: id, title: title !== "" ? title : id })
+        if (!page)
+            return
+        // The worker names a session before its rows show, so a fresh read
+        // names the chat the tapped row is in; the polled copy may lag.
+        app.sessionTrail = (trail.length > 0 ? trail : [bridge.current_session_id()]).concat([id])
+        app.feedTrail = app.feedTrail.concat([{ model: app.feedTarget, lines: app.messages }])
+        app.feedTarget = page.feed
+        app.messages = []
+        // The status shown becomes the subagent's: its change is no finish.
+        app.wasBusy = false
+        app.awaitedSession = id
+        bridge.open_child_session(id)
+    }
+
+    // The page showing subagent session `id` was popped: show the session it
+    // was pushed from. Only the chat's own session is remembered for resume.
+    function closeSubsession(id) {
+        var trail = app.sessionTrail
+        if (trail.length < 2 || trail[trail.length - 1] !== id)
+            return
+        var back = trail[trail.length - 2]
+        app.sessionTrail = trail.length === 2 ? [] : trail.slice(0, trail.length - 1)
+        // The page below still shows its lines: the reload replaces them in
+        // one go (the worker sends the clear with the history), changing only
+        // what changed since.
+        var below = app.feedTrail[app.feedTrail.length - 1]
+        app.feedTrail = app.feedTrail.slice(0, app.feedTrail.length - 1)
+        app.feedTarget = below.model
+        app.messages = below.lines
+        app.wasBusy = false
+        app.awaitedSession = back
+        if (app.sessionTrail.length === 0)
+            bridge.open_session(back)
+        else
+            bridge.open_child_session(back)
     }
 
     function openSessionSettings(id) {
@@ -2234,6 +2316,7 @@ ApplicationWindow {
 
     initialPage: Component {
         Page {
+            id: mainPage
             Connections {
                 target: app
                 onRequestPage: pager.currentIndex = index
@@ -2291,6 +2374,8 @@ ApplicationWindow {
             // on the container: otherwise the text and buttons become transparent.
             Rectangle {
                 id: permissionOverlay
+                // Over a subagent's page too: its subagent may be the asker.
+                parent: app.showingSubsession && pageStack.currentPage ? pageStack.currentPage : mainPage
                 visible: app.permissionOverlayVisible && app.currentPermission !== null
                 anchors.fill: parent
                 color: Qt.rgba(0, 0, 0, 0.65)
@@ -2523,6 +2608,7 @@ ApplicationWindow {
             // Model form overlay (higher z than the permission card).
             Rectangle {
                 id: formOverlay
+                parent: app.showingSubsession && pageStack.currentPage ? pageStack.currentPage : mainPage
                 visible: app.formOverlayVisible && app.pendingForms.length > 0
                          && app.pendingForms[0] !== undefined
                 anchors.fill: parent
@@ -2835,6 +2921,9 @@ ApplicationWindow {
                             return
                         }
                         app.activate()
+                        // A subagent's page is read-only.
+                        if (app.showingSubsession)
+                            return
                         if (app.inputMode === "text")
                             app.quickComposeRequested()
                         else

@@ -8,6 +8,13 @@ Item {
     id: chatPage
 
     property var appWindow
+    // A subagent's session (SubSessionPage): shown only, so nothing here
+    // sends to it or changes it.
+    property bool readOnly: false
+    // The lines this page shows: the app's chat, or a subagent page's own.
+    property var feed: appWindow.chatModel
+    // Shown in the header in place of the model: the subagent's task.
+    property string title: ""
 
     readonly property bool busy: appWindow.statusBase(appWindow.statusText) === "busy"
     // The agent works and the user may still send (Settings → Input & Voice).
@@ -153,8 +160,10 @@ Item {
         }
     }
 
+    // A null target turns these off: Connections has no `enabled` before
+    // Qt 5.7, and Sailfish ships 5.6.
     Connections {
-        target: chatPage.appWindow
+        target: chatPage.readOnly ? null : chatPage.appWindow
         onDictated: {
             if (text === "" || text === undefined)
                 return
@@ -163,7 +172,10 @@ Item {
             // Setting `text` resets the caret to 0; put it at the end so the
             // next dictation/send continues from where the user left off.
             input.cursorPosition = input.text.length
-            input.focus = true
+            // Under a subagent's page the text waits here for the swipe back;
+            // focus would open the keyboard over that page.
+            if (!chatPage.appWindow.showingSubsession)
+                input.focus = true
         }
         // Cover action "pen" (text-only mode): focus the prompt input and
         // open the keyboard right away.
@@ -176,6 +188,7 @@ Item {
     StatusHeader {
         id: header
         appWindow: chatPage.appWindow
+        title: chatPage.title
         width: parent.width
         anchors.top: parent.top
     }
@@ -304,7 +317,7 @@ Item {
             bottom: pausedStrip.visible ? pausedStrip.top
                                         : (revertStrip.visible ? revertStrip.top : attachStrip.top)
         }
-        model: appWindow.chatModel
+        model: chatPage.feed
         clip: true
         spacing: Theme.paddingSmall
         delegate: messageDelegate
@@ -375,7 +388,7 @@ Item {
                 unseen = true
             // The user's own new message always brings the feed back to the end.
             if (count > 0) {
-                var last = appWindow.chatModel.get(count - 1)
+                var last = chatPage.feed.get(count - 1)
                 if (last && appWindow.lineIs(appWindow.stripTs("" + last.text), appWindow.kUserPrefix))
                     stickBottom = true
             }
@@ -671,7 +684,7 @@ Item {
 
                     MouseArea {
                         anchors.fill: pendingBubble
-                        enabled: pending.actionable
+                        enabled: pending.actionable && !chatPage.readOnly
                         onPressAndHold: {
                             appWindow.pttHaptic()
                             pending.setMenu(!pending.menuOpen)
@@ -736,13 +749,13 @@ Item {
                                 visible: pending.failed || pending.menuOpen
                                 spacing: Theme.paddingSmall
                                 Button {
-                                    visible: pending.failed
+                                    visible: pending.failed && !chatPage.readOnly
                                     height: Theme.itemSizeExtraSmall
                                     text: qsTr("Retry")
                                     onClicked: appWindow.retryPending(pending.p.id)
                                 }
                                 Button {
-                                    visible: pending.failed
+                                    visible: pending.failed && !chatPage.readOnly
                                     height: Theme.itemSizeExtraSmall
                                     text: qsTr("Edit")
                                     onClicked: appWindow.editPending(pending.p.id)
@@ -798,7 +811,7 @@ Item {
             // Inline tool rows obey the "Tool calls" setting the same way
             // (hide mode drops them immediately).
             visible: (appWindow.showReasoning || !line.isThink)
-                     && (appWindow.toolCalls !== "hide" || !line.isTool)
+                     && (appWindow.toolCalls !== "hide" || !line.isTool || line.isSubagent)
             // The long-press menu is pinned to the item's bottom; Silica clips
             // it to the item's height (layer sourceRect, see private/ViewItem.qml).
             // Grow the item by the menu height while it is open so every menu
@@ -857,6 +870,11 @@ Item {
             property string toolName: appWindow.toolField(line.raw, 1)
             property string toolStatus: appWindow.toolField(line.raw, 2)
             property string toolText: appWindow.toolField(line.raw, 3)
+            // The session a subagent runs in: tapping its row opens it.
+            property string toolSession: appWindow.toolField(line.raw, 4)
+            // Subagent rows stay when tool calls are hidden, since they are
+            // the way into the subagent's session.
+            property bool isSubagent: line.isTool && line.toolName === appWindow.kSubagentTool
             // Bold tool name + its argument, both HTML-escaped (RichText).
             property string toolHtml: {
                 var h = "<b>" + chatPage.htmlEsc(line.toolName) + "</b>"
@@ -1387,7 +1405,7 @@ Item {
                 // Disabled while the agent is busy: reverting needs an idle session.
                 MouseArea {
                     anchors.fill: parent
-                    enabled: line.isUser && line.msgId !== "" && !chatPage.busy
+                    enabled: line.isUser && line.msgId !== "" && !chatPage.busy && !chatPage.readOnly
                     onPressAndHold: {
                         if (line.userMenu === null)
                             line.userMenu = userMenuComponent.createObject(line)
@@ -1486,11 +1504,19 @@ Item {
                     anchors.leftMargin: Theme.paddingSmall
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    text: line.toolHtml
+                    text: line.toolSession !== "" ? line.toolHtml + " ›" : line.toolHtml
                     textFormat: Text.RichText
                     wrapMode: Text.Wrap
                     font.pixelSize: appWindow.fs(Theme.fontSizeSmall)
-                    color: Theme.secondaryColor
+                    color: line.toolSession !== "" ? Theme.highlightColor : Theme.secondaryColor
+                }
+                // The row is one text line high: the tap area reaches past it.
+                BackgroundItem {
+                    anchors.fill: parent
+                    anchors.margins: -Theme.paddingSmall
+                    enabled: line.toolSession !== ""
+                    visible: enabled
+                    onClicked: appWindow.openSubsession(line.toolSession, line.toolText)
                 }
             }
         }
@@ -1506,7 +1532,7 @@ Item {
             right: parent.right
             bottom: inputPanel.top
         }
-        visible: appWindow.attachments.length > 0
+        visible: !chatPage.readOnly && appWindow.attachments.length > 0
         height: visible ? attachFlow.height + 2 * Theme.paddingSmall : 0
 
         Flow {
@@ -1801,7 +1827,7 @@ Item {
     Item {
         id: revertStrip
         readonly property bool on: appWindow.reverted === true
-        visible: on
+        visible: on && !chatPage.readOnly
         height: visible ? Theme.itemSizeSmall : 0
         anchors {
             left: parent.left
@@ -1857,7 +1883,7 @@ Item {
         readonly property var steers: appWindow.pendingInbox.filter(function(p) {
             return p.delivery === appWindow.kDeliverySteer && p.state === appWindow.kInboxStatePaused
         })
-        visible: !chatPage.busy && steers.length > 0
+        visible: !chatPage.readOnly && !chatPage.busy && steers.length > 0
         height: visible ? Theme.itemSizeSmall : 0
         anchors {
             left: parent.left
@@ -1926,9 +1952,10 @@ Item {
             right: parent.right
             bottom: parent.bottom
         }
+        visible: !chatPage.readOnly
         // One row of buttons; the text field grows with its text up to two
         // lines, then scrolls; the buttons stay on the bottom line.
-        height: Math.max(chatPage.barButtonSize, input.visible ? input.height : 0) + Theme.paddingMedium
+        height: visible ? Math.max(chatPage.barButtonSize, input.visible ? input.height : 0) + Theme.paddingMedium : 0
         Behavior on height { NumberAnimation { duration: 100; easing.type: Easing.OutQuad } }
         readonly property int maxInputHeight: input._totalVerticalMargins + 2 * inputMetrics.height
         FontMetrics {

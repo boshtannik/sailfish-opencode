@@ -225,6 +225,30 @@ const TURN_CONTENT_EVENTS: &[&str] = {
     ]
 };
 
+/// Record the child session any session's tool call names in its progress
+/// or end (`data.metadata.sessionID`). The subagent tool names it once, in
+/// a progress event as the subagent starts, which the server does not
+/// store: a parent shown later learns it only here.
+fn note_subagent_session(env: &EventEnvelope, state: &mut DispatcherState) {
+    if !matches!(env.kind.as_str(), k::TOOL_PROGRESS | k::TOOL_SUCCESS | k::TOOL_FAILED) {
+        return;
+    }
+    let field = |key| env.data.get(key).and_then(|v| v.as_str());
+    let child = env
+        .data
+        .get(k::METADATA)
+        .and_then(|m| m.get(k::SESSION_ID))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    if let (Some(session), Some(id), Some(child)) = (field(k::SESSION_ID), field(k::ID), child) {
+        state
+            .subagent_sessions
+            .entry(session.to_string())
+            .or_default()
+            .insert(id.to_string(), child.to_string());
+    }
+}
+
 /// Dispatch a single v2 envelope onto the shared state. Mirrors `dispatch`:
 /// every known type is handled, the rest warn once via `note_unimplemented_v2`.
 pub fn dispatch_v2(
@@ -237,6 +261,7 @@ pub fn dispatch_v2(
     // opencode 2.x emits the plain `session.*` v2 event names, so the raw
     // envelope type is matched directly (no bridge prefix to strip).
     let kind = env.kind.as_str();
+    note_subagent_session(env, state);
     // A turn's answer, reasoning and tools go to the chat of the session they
     // belong to. Sessions run side by side (a subagent's beside its parent's),
     // so another session's show up in its own history when it is opened.
@@ -1387,6 +1412,13 @@ pub struct DispatcherState {
     /// can show a current model even before the server list would.
     pub session_models: std::collections::HashMap<String, (String, String)>,
     pub tools: ToolStore,
+    /// The session each subagent call was seen to start, by the call's
+    /// session, then its id (the model provider's, so unique in its session
+    /// only). Kept over session switches: the server stores a running call
+    /// without it, so a history loaded while the subagent works cannot name
+    /// it. Other tools' calls may be in it too; it is read for subagent calls
+    /// only.
+    pub subagent_sessions: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     pub permissions: PermissionQueue,
     pub forms: FormQueue,
     /// Pending input of the shown session.

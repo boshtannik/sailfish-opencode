@@ -80,9 +80,9 @@ pub const TTS_STOP_TAG: &str = "[[ttsstop]]";
 /// Control: STT cycle finished (worker emits; QML stops the mic loader).
 pub const STT_DONE_TAG: &str = "[[sttdone]]";
 /// Control: drop the whole visible transcript (`[[clearfeed]]`). The worker
-/// emits it right before re-loading a session's history when the server
-/// reports the session was compacted, so QML replaces the feed instead of
-/// appending the reloaded history to the old one.
+/// emits it right before loading a session's history, on an open and when
+/// the server reports the session was compacted, so QML replaces the feed
+/// instead of appending the loaded history to the old one.
 pub const CLEAR_FEED_TAG: &str = "[[clearfeed]]";
 
 // i18n tokens (see `i18n.rs`): the worker cannot call QML `qsTr`, so instead
