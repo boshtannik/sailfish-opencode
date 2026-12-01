@@ -154,19 +154,6 @@ fn reasoning_and_text_blocks_of_one_message_have_distinct_keys() {
     assert!(q[1].contains("[[answerlive]]"), "{}", q[1]);
 }
 
-/// A text delta of a message that never registered (not in
-/// `assistant_messages`) is ignored — no line pushed.
-#[test]
-fn text_delta_of_unregistered_message_is_ignored() {
-    let mut fx = Fixture::new();
-    {
-        let mut stream = fx.stream(None);
-        dispatch(&mut stream, &text_delta(k::TEXT_DELTA, "msgX", 0, "hello"));
-    }
-    let q = fx.pending.lock().unwrap();
-    assert!(q.is_empty(), "{q:?}");
-}
-
 /// `session.compaction.ended` records the session to reload, so the SSE
 /// loop can rebuild the transcript (summary replaces the old turns)
 /// without the user leaving and re-entering the chat.

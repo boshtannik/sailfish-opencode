@@ -204,7 +204,9 @@ impl<'a> TurnState<'a> {
                 else {
                     return;
                 };
-                if !self.assistant_messages.contains(&d.assistant_message_id) {
+                // The shown session's block, even one whose step started
+                // before the session was shown.
+                if self.current_session != Some(d.session_id.as_str()) {
                     return;
                 }
                 let key = v2_text_key(&d.assistant_message_id, d.ordinal);
@@ -239,7 +241,9 @@ impl<'a> TurnState<'a> {
                 else {
                     return;
                 };
-                if !self.assistant_messages.contains(&d.assistant_message_id) {
+                // The shown session's block, even one whose step started
+                // before the session was shown.
+                if self.current_session != Some(d.session_id.as_str()) {
                     return;
                 }
                 let key = v2_reasoning_key(&d.assistant_message_id, d.ordinal);

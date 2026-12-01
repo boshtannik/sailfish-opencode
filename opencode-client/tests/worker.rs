@@ -1156,3 +1156,32 @@ async fn a_subagents_answers_are_not_read_aloud() {
     })
     .await;
 }
+
+/// A subagent's page opened while its answer streams shows that answer:
+/// the step and the block started before the page was shown, so only what
+/// comes after shows live, and the block's end shows all of it.
+#[tokio::test]
+async fn a_session_opened_mid_answer_shows_the_rest_of_it() {
+    with_worker(|_| {}, |r| async move {
+        let on = |extra: serde_json::Value| {
+            let mut v = serde_json::json!({ "sessionID": "ses_child", "assistantMessageID": "msg_c", "ordinal": 0 });
+            for (key, value) in extra.as_object().unwrap() {
+                v[key] = value.clone();
+            }
+            v
+        };
+        r.send(v2keys::STEP_STARTED, on(serde_json::json!({})));
+        r.send(v2keys::TEXT_STARTED, on(serde_json::json!({})));
+        r.send(v2keys::REASONING_STARTED, on(serde_json::json!({})));
+        r.command(Cmd::Open { id: "ses_child".into(), child: true });
+        r.until("the child is shown", |r| *r.current.lock().unwrap() == "ses_child").await;
+        r.send(v2keys::REASONING_DELTA, on(serde_json::json!({ "delta": "thinking it over" })));
+        r.send(v2keys::REASONING_ENDED, on(serde_json::json!({ "text": "the whole thought" })));
+        r.send(v2keys::TEXT_DELTA, on(serde_json::json!({ "delta": "so far" })));
+        r.until("the answer streams", |r| r.has_line("so far")).await;
+        r.send(v2keys::TEXT_ENDED, on(serde_json::json!({ "text": "the whole answer, so far and on" })));
+        r.until("the answer ends", |r| r.has_line("the whole answer, so far and on")).await;
+        r.until("the thought ends", |r| r.has_line("the whole thought")).await;
+    })
+    .await;
+}

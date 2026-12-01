@@ -751,11 +751,10 @@ fn from_data_error(env: &EventEnvelope, err: &str) -> bool {
 }
 
 /// v2 answer-delta: append to the live answer accumulator keyed by
-/// `(assistantMessageID, ordinal)` and (throttled) mirror it to QML.
+/// `(assistantMessageID, ordinal)` and (throttled) mirror it to QML. Only
+/// the shown session's deltas get here (`TURN_CONTENT_EVENTS`), including
+/// those of a step that started before the session was shown.
 fn on_v2_text_delta(stream: &mut StreamState<'_>, d: &crate::types::v2::event::TextDeltaData) {
-    if !stream.assistant_messages.contains(&d.assistant_message_id) {
-        return;
-    }
     let key = v2_text_key(&d.assistant_message_id, d.ordinal);
     let entry = stream.text_live.entry(key.clone()).or_default();
     entry.push_str(&d.delta);
@@ -776,9 +775,6 @@ fn on_v2_text_delta(stream: &mut StreamState<'_>, d: &crate::types::v2::event::T
 /// the accumulator. The QML-facing final line is emitted by the worker loop
 /// (`TurnState::on_v2_event`), which owns the per-turn text bookkeeping.
 fn on_v2_text_ended(stream: &mut StreamState<'_>, d: &crate::types::v2::event::TextEndedData) {
-    if !stream.assistant_messages.contains(&d.assistant_message_id) {
-        return;
-    }
     let key = v2_text_key(&d.assistant_message_id, d.ordinal);
     if stream.text_live.contains_key(&key) {
         stream.text_live.insert(key, d.text.clone());
