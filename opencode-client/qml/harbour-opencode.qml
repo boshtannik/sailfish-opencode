@@ -245,8 +245,6 @@ ApplicationWindow {
         var i = rest.indexOf(app.kArgSep)
         return i < 0 ? rest : rest.substring(0, i)
     }
-    // Field `idx` of an inline tool line body (0=callID, 1=name, 2=status, 3=text,
-    // 4=child session).
     // "Switched to Claude Opus 4.8 · Anthropic · High" for a divider line.
     function modelSwitchText(line) {
         var b = app.stripTs(line)
@@ -260,6 +258,8 @@ ApplicationWindow {
             s += " · " + app.variantLabel(variant)
         return qsTr("Switched to %1").arg(s)
     }
+    // Field `idx` of an inline tool line body (0=callID, 1=name, 2=status, 3=text,
+    // 4=child session).
     function toolField(line, idx) {
         var b = app.stripTs(line)
         if (!app.lineIs(b, app.kToolTag))
