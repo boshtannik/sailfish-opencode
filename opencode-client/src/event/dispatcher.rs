@@ -205,6 +205,26 @@ pub fn reconcile_active_sessions(state: &mut DispatcherState, active: &serde_jso
     }
 }
 
+/// The events that build a turn in the chat, shown for the shown session only.
+const TURN_CONTENT_EVENTS: &[&str] = {
+    use crate::types::v2::keys as k;
+    &[
+        k::TEXT_STARTED,
+        k::TEXT_DELTA,
+        k::TEXT_ENDED,
+        k::REASONING_STARTED,
+        k::REASONING_DELTA,
+        k::REASONING_ENDED,
+        k::TOOL_INPUT_STARTED,
+        k::TOOL_INPUT_DELTA,
+        k::TOOL_INPUT_ENDED,
+        k::TOOL_CALLED,
+        k::TOOL_PROGRESS,
+        k::TOOL_SUCCESS,
+        k::TOOL_FAILED,
+    ]
+};
+
 /// Dispatch a single v2 envelope onto the shared state. Mirrors `dispatch`:
 /// every known type is handled, the rest warn once via `note_unimplemented_v2`.
 pub fn dispatch_v2(
@@ -217,15 +237,27 @@ pub fn dispatch_v2(
     // opencode 2.x emits the plain `session.*` v2 event names, so the raw
     // envelope type is matched directly (no bridge prefix to strip).
     let kind = env.kind.as_str();
+    // A turn's answer, reasoning and tools go to the chat of the session they
+    // belong to. Sessions run side by side (a subagent's beside its parent's),
+    // so another session's show up in its own history when it is opened.
+    // An event naming no session goes on to its handler, which reports it.
+    if TURN_CONTENT_EVENTS.contains(&kind) {
+        let session = env.data.get(k::SESSION_ID).and_then(|v| v.as_str());
+        if session.is_some() && session != stream.current_session {
+            return true;
+        }
+    }
     match kind {
         // ── turn lifecycle ────────────────────────────────────────────
         k::STEP_STARTED => {
             match from_data::<v2::StepStartedData>(env) {
                 Ok(d) => {
-                    // A step opens the assistant message: register it so its
-                    // text parts feed the answer (v1 did this at
-                    // `message.updated`).
-                    stream.assistant_messages.insert(d.assistant_message_id.clone());
+                    // A step of the shown session opens the assistant message:
+                    // register it so its text parts feed the answer (v1 did
+                    // this at `message.updated`).
+                    if stream.current_session == Some(d.session_id.as_str()) {
+                        stream.assistant_messages.insert(d.assistant_message_id.clone());
+                    }
                     // Auto-compaction runs its summary as a regular step with
                     // no `mode:"compaction"` marker: while the compacting
                     // banner is up, any message that opens IS the summary —

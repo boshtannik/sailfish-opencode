@@ -111,7 +111,7 @@ fn answer_delta_line_carries_block_key() {
     let mut fx = Fixture::new();
     fx.assistant_messages.insert("msg1".to_string());
     {
-        let mut stream = fx.stream(None);
+        let mut stream = fx.stream(Some("ses"));
         dispatch(&mut stream, &text_delta(k::TEXT_DELTA, "msg1", 0, "hello"));
     }
     let q = fx.pending.lock().unwrap();
@@ -125,7 +125,7 @@ fn answer_delta_line_carries_block_key() {
 fn reasoning_delta_line_carries_block_key() {
     let mut fx = Fixture::new();
     {
-        let mut stream = fx.stream(None);
+        let mut stream = fx.stream(Some("ses"));
         dispatch(&mut stream, &text_delta(k::REASONING_DELTA, "msg1", 3, "why"));
     }
     let q = fx.pending.lock().unwrap();
@@ -142,7 +142,7 @@ fn reasoning_and_text_blocks_of_one_message_have_distinct_keys() {
     let mut fx = Fixture::new();
     fx.assistant_messages.insert("msg1".to_string());
     {
-        let mut stream = fx.stream(None);
+        let mut stream = fx.stream(Some("ses"));
         dispatch(&mut stream, &text_delta(k::REASONING_DELTA, "msg1", 0, "think"));
         dispatch(&mut stream, &text_delta(k::TEXT_DELTA, "msg1", 0, "answer"));
     }
@@ -421,7 +421,7 @@ fn tool_lifecycle_pushes_tool_lines() {
     let mut fx = Fixture::new();
     let mut state = DispatcherState::default();
     {
-        let mut stream = fx.stream(None);
+        let mut stream = fx.stream(Some("ses"));
         let started = envelope(
             k::TOOL_INPUT_STARTED,
             serde_json::json!({
@@ -466,7 +466,7 @@ fn tool_progress_does_not_push_lines() {
     let mut fx = Fixture::new();
     let mut state = DispatcherState::default();
     {
-        let mut stream = fx.stream(None);
+        let mut stream = fx.stream(Some("ses"));
         let started = envelope(
             k::TOOL_INPUT_STARTED,
             serde_json::json!({
@@ -940,4 +940,87 @@ fn a_revert_commit_asks_for_an_inbox_resync() {
         run(&mut fx, &mut state, kind, serde_json::json!({ "sessionID": "ses1" }));
         assert!(!fx.inbox_stale, "{kind} has not touched the inbox");
     }
+}
+
+/// The events of another session than the shown one: a subagent's step and
+/// answer, which run while its parent's chat is on screen.
+fn another_sessions_turn() -> Vec<EventEnvelope> {
+    let on = |kind: &str, extra: serde_json::Value| {
+        let mut v = serde_json::json!({ "sessionID": "ses_child", "assistantMessageID": "msg_c" });
+        for (key, value) in extra.as_object().unwrap() {
+            v[key] = value.clone();
+        }
+        envelope(kind, v)
+    };
+    vec![
+        on(k::STEP_STARTED, serde_json::json!({})),
+        on(k::TEXT_STARTED, serde_json::json!({ "ordinal": 0 })),
+        on(k::TEXT_DELTA, serde_json::json!({ "ordinal": 0, "delta": "the child's answer" })),
+        on(k::REASONING_DELTA, serde_json::json!({ "ordinal": 0, "delta": "the child's thoughts" })),
+        on(k::TOOL_INPUT_STARTED, serde_json::json!({ "id": "call_c", "name": "bash" })),
+        on(k::TOOL_SUCCESS, serde_json::json!({ "id": "call_c", "content": [] })),
+    ]
+}
+
+/// Another session's answer, reasoning and tools stay out of the shown
+/// chat: they belong to that session's own history.
+#[test]
+fn another_sessions_turn_stays_out_of_the_chat() {
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    {
+        let mut stream = fx.stream(Some("ses"));
+        for env in another_sessions_turn() {
+            dispatch_v2(&env, &mut state, &mut stream);
+        }
+    }
+    assert!(fx.pending.lock().unwrap().is_empty(), "{:?}", fx.pending.lock().unwrap());
+    assert!(fx.assistant_messages.is_empty(), "{:?}", fx.assistant_messages);
+    assert!(fx.reasonings.is_empty(), "{:?}", fx.reasonings);
+    assert_eq!(state.tools.state_of("call_c").map(|_| ()), None);
+}
+
+/// With no session shown yet (before the resume), no session's turn shows.
+#[test]
+fn no_turn_shows_before_a_session_is_shown() {
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    {
+        let mut stream = fx.stream(None);
+        for env in another_sessions_turn() {
+            dispatch_v2(&env, &mut state, &mut stream);
+        }
+    }
+    assert!(fx.pending.lock().unwrap().is_empty(), "{:?}", fx.pending.lock().unwrap());
+}
+
+/// A turn's event without the session it belongs to is a broken event, not
+/// another session's: it is reported as unparseable, as its handler does.
+#[test]
+fn a_turn_event_without_its_session_is_reported() {
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    let mut stream = fx.stream(Some("ses"));
+    for session in [None, Some(serde_json::json!(7))] {
+        let mut data = serde_json::json!({ "assistantMessageID": "msg1", "ordinal": 0, "delta": "hello" });
+        if let Some(s) = session {
+            data["sessionID"] = s;
+        }
+        let handled = dispatch_v2(&envelope(k::TEXT_DELTA, data.clone()), &mut state, &mut stream);
+        assert!(!handled, "{data} was taken for another session's");
+    }
+}
+
+/// Another session's step still counts for that session: it is busy. (Its
+/// model is recorded too: `v2_step_started_records_the_model`.)
+#[test]
+fn another_sessions_step_still_marks_it_busy() {
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    {
+        let mut stream = fx.stream(Some("ses"));
+        let step = envelope(k::STEP_STARTED, serde_json::json!({ "sessionID": "ses_child", "assistantMessageID": "msg_c" }));
+        dispatch_v2(&step, &mut state, &mut stream);
+    }
+    assert_eq!(status_token_for(&state, "ses_child"), opencode_client::markers::STATUS_BUSY);
 }
