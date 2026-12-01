@@ -167,7 +167,6 @@ struct TurnState<'a> {
     text_order: &'a mut Vec<String>,
     text_live: &'a mut std::collections::HashMap<String, String>,
     spoken_parts: &'a mut std::collections::HashSet<String>,
-    assistant_messages: &'a std::collections::HashSet<String>,
     compaction_messages: &'a std::collections::HashSet<String>,
     reasonings: &'a mut std::collections::HashMap<String, String>,
     reasoning_order: &'a mut Vec<String>,
@@ -423,8 +422,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
     // on every prompt: the server resets the session agent to "build" when a
     // prompt arrives without an agent, which silently disables plan mode.
     let mut session_agents: std::collections::HashMap<String, String> = Default::default();
-    // IDs of assistant messages — only their text parts go into the answer.
-    let mut assistant_messages: std::collections::HashSet<String> = Default::default();
     // Model "reasoning": accumulate reasoning parts by part.id (same as text).
     // Two event sources feed this map:
     //   - `message.part.updated` with `Part::Reasoning` — a FULL part. The server
@@ -564,7 +561,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                 text_order: &mut text_order,
                 text_live: &mut text_live,
                 spoken_parts: &mut spoken_parts,
-                assistant_messages: &assistant_messages,
                 compaction_messages: &compaction_messages,
                 reasonings: &mut reasonings,
                 reasoning_order: &mut reasoning_order,
@@ -617,7 +613,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             let mut stream = event::dispatcher::StreamState {
                                 pending: &*worker_pending,
                                 status: &*status,
-                                assistant_messages: &mut assistant_messages,
                                 compaction_messages: &mut compaction_messages,
                                 reasonings: &mut reasonings,
                                 reasoning_part_ids: &reasoning_part_ids,
@@ -683,7 +678,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             if current_session.as_deref() == Some(sid.as_str()) {
                                 log::info!("session compacted: reloading history of {sid}");
                                 parts.clear();
-                                assistant_messages.clear();
                                 compaction_messages.clear();
                                 reasonings.clear();
                                 reasoning_order.clear();
@@ -751,7 +745,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     current_session = Some(id.to_string());
                                     persist_last_session(Some(id));
                                     parts.clear();
-                                    assistant_messages.clear();
                                     compaction_messages.clear();
                                     reasonings.clear();
                                     reasoning_order.clear();
@@ -813,7 +806,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 persist_last_session(Some(id.as_str()));
                             }
                             parts.clear();
-                            assistant_messages.clear();
                             compaction_messages.clear();
                             reasonings.clear();
                             reasoning_order.clear();
@@ -857,7 +849,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                         current_session = Some(new_id.to_string());
                                         persist_last_session(Some(new_id));
                                         parts.clear();
-                                        assistant_messages.clear();
                                         compaction_messages.clear();
                                         reasonings.clear();
                                         reasoning_order.clear();
@@ -897,7 +888,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             match client.revert_session(id, message).await {
                                 Ok(()) => {
                                     parts.clear();
-                                    assistant_messages.clear();
                                     compaction_messages.clear();
                                     reasonings.clear();
                                     reasoning_order.clear();
@@ -925,7 +915,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             match client.unrevert_session(id).await {
                                 Ok(()) => {
                                     parts.clear();
-                                    assistant_messages.clear();
                                     compaction_messages.clear();
                                     reasonings.clear();
                                     reasoning_order.clear();
@@ -1329,7 +1318,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                         current_session = Some(id.to_string());
                                         persist_last_session(Some(id));
                                         parts.clear();
-                                        assistant_messages.clear();
                                         compaction_messages.clear();
                                         reasonings.clear();
                                         reasoning_order.clear();

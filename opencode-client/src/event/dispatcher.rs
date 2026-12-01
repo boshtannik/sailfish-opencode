@@ -35,8 +35,6 @@ pub struct StreamState<'a> {
     pub pending: &'a std::sync::Mutex<Vec<String>>,
     /// Status token shown by QML (`idle`/`busy`/`error`/…).
     pub status: &'a std::sync::Mutex<String>,
-    /// IDs of assistant messages — only their text parts feed the answer.
-    pub assistant_messages: &'a mut HashSet<String>,
     /// IDs of `mode:"compaction"` assistant messages — the summary of the
     /// compressed history. Their text streams into the transcript exactly like
     /// a normal answer (mirrors the TUI's growing compaction bubble); the
@@ -277,12 +275,6 @@ pub fn dispatch_v2(
         k::STEP_STARTED => {
             match from_data::<v2::StepStartedData>(env) {
                 Ok(d) => {
-                    // A step of the shown session opens the assistant message:
-                    // register it so its text parts feed the answer (v1 did
-                    // this at `message.updated`).
-                    if stream.current_session == Some(d.session_id.as_str()) {
-                        stream.assistant_messages.insert(d.assistant_message_id.clone());
-                    }
                     // Auto-compaction runs its summary as a regular step with
                     // no `mode:"compaction"` marker: while the compacting
                     // banner is up, any message that opens IS the summary —
@@ -345,7 +337,6 @@ pub fn dispatch_v2(
         // ── answer text ───────────────────────────────────────────────
         k::TEXT_STARTED => match from_data::<v2::TextStartedData>(env) {
             Ok(d) => {
-                stream.assistant_messages.insert(d.assistant_message_id.clone());
                 // Same defensive compaction guard as STEP_STARTED: a text
                 // block that opens while the banner is up belongs to the
                 // summary — keep it out of auto-TTS.

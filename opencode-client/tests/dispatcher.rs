@@ -16,7 +16,6 @@ use opencode_client::types::v2::EventEnvelope;
 struct Fixture {
     pending: Mutex<Vec<String>>,
     status: Mutex<String>,
-    assistant_messages: HashSet<String>,
     compaction_messages: HashSet<String>,
     reasonings: HashMap<String, String>,
     reasoning_part_ids: HashSet<String>,
@@ -35,7 +34,6 @@ impl Fixture {
         Self {
             pending: Mutex::new(Vec::new()),
             status: Mutex::new(String::new()),
-            assistant_messages: HashSet::new(),
             compaction_messages: HashSet::new(),
             reasonings: HashMap::new(),
             reasoning_part_ids: HashSet::new(),
@@ -56,7 +54,6 @@ impl Fixture {
         StreamState {
             pending: &self.pending,
             status: &self.status,
-            assistant_messages: &mut self.assistant_messages,
             compaction_messages: &mut self.compaction_messages,
             reasonings: &mut self.reasonings,
             reasoning_part_ids: &self.reasoning_part_ids,
@@ -109,7 +106,6 @@ fn dispatch(stream: &mut StreamState<'_>, env: &EventEnvelope) {
 #[test]
 fn answer_delta_line_carries_block_key() {
     let mut fx = Fixture::new();
-    fx.assistant_messages.insert("msg1".to_string());
     {
         let mut stream = fx.stream(Some("ses"));
         dispatch(&mut stream, &text_delta(k::TEXT_DELTA, "msg1", 0, "hello"));
@@ -140,7 +136,6 @@ fn reasoning_delta_line_carries_block_key() {
 #[test]
 fn reasoning_and_text_blocks_of_one_message_have_distinct_keys() {
     let mut fx = Fixture::new();
-    fx.assistant_messages.insert("msg1".to_string());
     {
         let mut stream = fx.stream(Some("ses"));
         dispatch(&mut stream, &text_delta(k::REASONING_DELTA, "msg1", 0, "think"));
@@ -1064,7 +1059,6 @@ fn another_sessions_turn_stays_out_of_the_chat() {
         }
     }
     assert!(fx.pending.lock().unwrap().is_empty(), "{:?}", fx.pending.lock().unwrap());
-    assert!(fx.assistant_messages.is_empty(), "{:?}", fx.assistant_messages);
     assert!(fx.reasonings.is_empty(), "{:?}", fx.reasonings);
     assert_eq!(state.tools.state_of("call_c").map(|_| ()), None);
 }
