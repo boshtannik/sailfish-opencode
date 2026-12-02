@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use opencode_client::event::dispatcher::*;
+use opencode_client::event::running_blocks::{BlockKind, RunningBlocks};
 use opencode_client::state::session::SessionFsm;
 use opencode_client::types::session::SessionStatus;
 use opencode_client::types::v2::keys as k;
@@ -27,6 +28,8 @@ struct Fixture {
     compaction_seen: Option<String>,
     compacting: Mutex<bool>,
     inbox_stale: bool,
+    running_blocks: RunningBlocks,
+    ended_in_history: std::collections::HashSet<String>,
 }
 
 impl Fixture {
@@ -45,6 +48,8 @@ impl Fixture {
             compaction_seen: None,
             compacting: Mutex::new(false),
             inbox_stale: false,
+            running_blocks: RunningBlocks::default(),
+            ended_in_history: Default::default(),
         }
     }
 
@@ -66,6 +71,8 @@ impl Fixture {
             compaction_seen: &mut self.compaction_seen,
             compacting: &self.compacting,
             inbox_stale: &mut self.inbox_stale,
+            running_blocks: &mut self.running_blocks,
+            ended_in_history: &self.ended_in_history,
         }
     }
 }
@@ -1106,4 +1113,101 @@ fn another_sessions_step_still_marks_it_busy() {
         dispatch_v2(&step, &mut state, &mut stream);
     }
     assert_eq!(status_token_for(&state, "ses_child"), opencode_client::markers::STATUS_BUSY);
+}
+
+/// The running blocks of `session` as `(kind, key, text)`.
+fn running(fx: &Fixture, session: &str) -> Vec<(BlockKind, String, String)> {
+    fx.running_blocks
+        .of(session)
+        .iter()
+        .map(|b| (b.kind, b.key.clone(), b.text.clone()))
+        .collect()
+}
+
+/// Another session's running blocks are kept, keyed as its chat keys them,
+/// for when that session is opened mid-block.
+#[test]
+fn another_sessions_running_blocks_are_kept() {
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    {
+        let mut stream = fx.stream(Some("ses"));
+        for env in another_sessions_turn() {
+            dispatch_v2(&env, &mut state, &mut stream);
+        }
+    }
+    assert_eq!(
+        running(&fx, "ses_child"),
+        vec![
+            (BlockKind::Answer, "t:msg_c:0".into(), "the child's answer".into()),
+            (BlockKind::Reasoning, "r:msg_c:0".into(), "the child's thoughts".into()),
+        ]
+    );
+}
+
+/// The shown session's running blocks are kept too, for a switch away and
+/// back while one runs.
+#[test]
+fn the_shown_sessions_running_blocks_are_kept() {
+    let mut fx = Fixture::new();
+    {
+        let mut stream = fx.stream(Some("ses"));
+        dispatch(&mut stream, &text_delta(k::TEXT_DELTA, "msg1", 0, "hello"));
+    }
+    assert_eq!(running(&fx, "ses"), vec![(BlockKind::Answer, "t:msg1:0".into(), "hello".into())]);
+}
+
+/// A block's end drops it: the server stores the ended block, so the
+/// history has it.
+#[test]
+fn an_ended_block_is_no_longer_running() {
+    let mut fx = Fixture::new();
+    let ended = |kind: &str| {
+        envelope(kind, serde_json::json!({
+            "sessionID": "ses_child", "assistantMessageID": "msg_c", "ordinal": 0, "text": "all of it" }))
+    };
+    {
+        let mut stream = fx.stream(Some("ses"));
+        let mut state = DispatcherState::default();
+        for env in another_sessions_turn() {
+            dispatch_v2(&env, &mut state, &mut stream);
+        }
+        dispatch_v2(&ended(k::REASONING_ENDED), &mut state, &mut stream);
+    }
+    assert_eq!(
+        running(&fx, "ses_child"),
+        vec![(BlockKind::Answer, "t:msg_c:0".into(), "the child's answer".into())]
+    );
+    {
+        let mut stream = fx.stream(Some("ses"));
+        dispatch(&mut stream, &ended(k::TEXT_ENDED));
+    }
+    assert!(running(&fx, "ses_child").is_empty());
+}
+
+/// A step or a run that ends without its blocks' ends (an abort, a
+/// failure) leaves no block running.
+#[test]
+fn a_sessions_step_or_run_end_drops_its_running_blocks() {
+    for end in [
+        k::STEP_ENDED,
+        k::STEP_FAILED,
+        k::EXECUTION_SUCCEEDED,
+        k::EXECUTION_INTERRUPTED,
+        k::EXECUTION_FAILED,
+    ] {
+        let mut fx = Fixture::new();
+        {
+            let mut stream = fx.stream(Some("ses"));
+            let mut state = DispatcherState::default();
+            for env in another_sessions_turn() {
+                dispatch_v2(&env, &mut state, &mut stream);
+            }
+            dispatch(&mut stream, &text_delta(k::TEXT_DELTA, "msg1", 0, "the shown one's"));
+            let body = serde_json::json!({ "sessionID": "ses_child", "assistantMessageID": "msg_c" });
+            dispatch_v2(&envelope(end, body), &mut state, &mut stream);
+        }
+        assert!(running(&fx, "ses_child").is_empty(), "{end}");
+        assert_eq!(running(&fx, "ses").len(), 1, "{end}");
+    }
 }

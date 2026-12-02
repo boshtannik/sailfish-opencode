@@ -74,6 +74,11 @@ pub struct StreamState<'a> {
     /// Set when the server may have changed the inbox without telling us (a
     /// revert commit deletes inbox rows silently): the caller re-reads it.
     pub inbox_stale: &'a mut bool,
+    /// Every session's running blocks, the shown one's included, so a
+    /// session opened mid-block shows the block from its start.
+    pub running_blocks: &'a mut super::running_blocks::RunningBlocks,
+    /// The blocks the chat shows from the history: their events add nothing.
+    pub ended_in_history: &'a HashSet<String>,
 }
 
 // ── v2 event dispatch (`GET /api/event`) ─────────────────────────────────
@@ -223,6 +228,47 @@ const TURN_CONTENT_EVENTS: &[&str] = {
     ]
 };
 
+/// Keep `running` up to date with any session's block deltas and ends.
+/// A step's or a run's end closes all of its session's blocks, as an abort
+/// or a failure ends them without a block end. A malformed body is
+/// skipped here; its handler in `dispatch_v2` reports it, unless the event
+/// names another session than the shown one.
+fn note_running_block(env: &EventEnvelope, running: &mut super::running_blocks::RunningBlocks) {
+    use super::running_blocks::BlockKind;
+    use crate::types::v2::event as v2;
+    use crate::types::v2::keys as k;
+    match env.kind.as_str() {
+        k::TEXT_DELTA | k::REASONING_DELTA => {
+            let Ok(d) = from_data::<v2::TextDeltaData>(env) else { return };
+            let (kind, key) = if env.kind == k::TEXT_DELTA {
+                (BlockKind::Answer, v2_text_key(&d.assistant_message_id, d.ordinal))
+            } else {
+                (BlockKind::Reasoning, v2_reasoning_key(&d.assistant_message_id, d.ordinal))
+            };
+            running.grow(&d.session_id, kind, &key, &d.delta);
+        }
+        k::TEXT_ENDED | k::REASONING_ENDED => {
+            let Ok(d) = from_data::<v2::TextEndedData>(env) else { return };
+            let key = if env.kind == k::TEXT_ENDED {
+                v2_text_key(&d.assistant_message_id, d.ordinal)
+            } else {
+                v2_reasoning_key(&d.assistant_message_id, d.ordinal)
+            };
+            running.end(&d.session_id, &key);
+        }
+        k::STEP_ENDED
+        | k::STEP_FAILED
+        | k::EXECUTION_SUCCEEDED
+        | k::EXECUTION_INTERRUPTED
+        | k::EXECUTION_FAILED => {
+            if let Some(session) = env.data.get(k::SESSION_ID).and_then(|v| v.as_str()) {
+                running.end_all(session);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Record the child session any session's tool call names in its progress
 /// or end (`data.metadata.sessionID`). The subagent tool names it once, in
 /// a progress event as the subagent starts, which the server does not
@@ -259,6 +305,7 @@ pub fn dispatch_v2(
     // opencode 2.x emits the plain `session.*` v2 event names, so the raw
     // envelope type is matched directly (no bridge prefix to strip).
     let kind = env.kind.as_str();
+    note_running_block(env, stream.running_blocks);
     note_subagent_session(env, state);
     // A turn's answer, reasoning and tools go to the chat of the session they
     // belong to. Sessions run side by side (a subagent's beside its parent's),
@@ -747,6 +794,9 @@ fn from_data_error(env: &EventEnvelope, err: &str) -> bool {
 /// those of a step that started before the session was shown.
 fn on_v2_text_delta(stream: &mut StreamState<'_>, d: &crate::types::v2::event::TextDeltaData) {
     let key = v2_text_key(&d.assistant_message_id, d.ordinal);
+    if stream.ended_in_history.contains(&key) {
+        return;
+    }
     let entry = stream.text_live.entry(key.clone()).or_default();
     entry.push_str(&d.delta);
     if entry.trim().is_empty() {
@@ -778,6 +828,9 @@ fn on_v2_reasoning_delta(
     d: &crate::types::v2::event::TextDeltaData,
 ) {
     let key = v2_reasoning_key(&d.assistant_message_id, d.ordinal);
+    if stream.ended_in_history.contains(&key) {
+        return;
+    }
     let entry = stream.reasonings.entry(key.clone()).or_default();
     entry.push_str(&d.delta);
     if entry.trim().is_empty() {

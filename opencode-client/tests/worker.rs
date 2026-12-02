@@ -1185,3 +1185,102 @@ async fn a_session_opened_mid_answer_shows_the_rest_of_it() {
     })
     .await;
 }
+
+/// A subagent's page opened while a block runs shows what the block wrote
+/// before the page was opened, at once, and the rest joins it.
+#[tokio::test]
+async fn a_session_opened_mid_block_shows_what_the_block_wrote_before() {
+    with_worker(|_| {}, |r| async move {
+        let on = |extra: serde_json::Value| {
+            let mut v = serde_json::json!({ "sessionID": "ses_child", "assistantMessageID": "msg_c", "ordinal": 0 });
+            for (key, value) in extra.as_object().unwrap() {
+                v[key] = value.clone();
+            }
+            v
+        };
+        r.send(v2keys::STEP_STARTED, on(serde_json::json!({})));
+        r.send(v2keys::REASONING_STARTED, on(serde_json::json!({})));
+        r.send(v2keys::REASONING_DELTA, on(serde_json::json!({ "delta": "thought before the open" })));
+        r.send(v2keys::TEXT_STARTED, on(serde_json::json!({})));
+        r.send(v2keys::TEXT_DELTA, on(serde_json::json!({ "delta": "written before the open" })));
+        r.command(Cmd::Open { id: "ses_child".into(), child: true });
+        r.until("the thought so far shows", |r| r.has_line("[[thinklive]]thought before the open")).await;
+        r.until("the answer so far shows", |r| r.has_line("[[answerlive]]written before the open")).await;
+        r.send(v2keys::TEXT_DELTA, on(serde_json::json!({ "delta": ", and after" })));
+        r.until("the rest joins it", |r| r.has_line("written before the open, and after")).await;
+    })
+    .await;
+}
+
+/// A block that ends while the opened session's history is fetched is in
+/// that history, and its last events come after it: the chat shows it once,
+/// from the history, through the turn's end.
+#[tokio::test]
+async fn a_block_that_ends_during_the_open_shows_once() {
+    let history = serde_json::json!([{
+        "id": "msg_c", "sessionID": "ses_child", "type": "assistant", "time": { "created": 1 },
+        "content": [
+            { "type": "reasoning", "text": "the whole thought", "time": { "created": 1, "completed": 2 } },
+            { "type": "text", "text": "the whole answer" }
+        ]
+    }]);
+    with_worker(|s| s.history.push(("ses_child".to_string(), history)), |r| async move {
+        let on = |extra: serde_json::Value| {
+            let mut v = serde_json::json!({ "sessionID": "ses_child", "assistantMessageID": "msg_c", "ordinal": 0 });
+            for (key, value) in extra.as_object().unwrap() {
+                v[key] = value.clone();
+            }
+            v
+        };
+        r.send(v2keys::STEP_STARTED, on(serde_json::json!({})));
+        r.send(v2keys::REASONING_STARTED, on(serde_json::json!({})));
+        r.send(v2keys::REASONING_DELTA, on(serde_json::json!({ "delta": "the whole" })));
+        r.send(v2keys::TEXT_STARTED, on(serde_json::json!({})));
+        r.send(v2keys::TEXT_DELTA, on(serde_json::json!({ "delta": "the whole" })));
+        r.command(Cmd::Open { id: "ses_child".into(), child: true });
+        r.until("the history shows", |r| r.has_line("the whole answer")).await;
+        r.send(v2keys::REASONING_DELTA, on(serde_json::json!({ "delta": " thought" })));
+        r.send(v2keys::REASONING_ENDED, on(serde_json::json!({ "text": "the whole thought" })));
+        r.send(v2keys::TEXT_DELTA, on(serde_json::json!({ "delta": " answer" })));
+        r.send(v2keys::TEXT_ENDED, on(serde_json::json!({ "text": "the whole answer" })));
+        r.send(v2keys::EXECUTION_SUCCEEDED, serde_json::json!({ "sessionID": "ses_child" }));
+        // Events are handled in order: once this row shows, so has the rest.
+        r.send(v2keys::TOOL_INPUT_STARTED, serde_json::json!({
+            "sessionID": "ses_child", "assistantMessageID": "msg_d", "id": "call_after", "name": "bash" }));
+        r.until("the later row shows", |r| r.has_line("call_after")).await;
+        let lines = r.lines();
+        let shown = &lines[lines.iter().rposition(|l| l == CLEAR_FEED_TAG).unwrap()..];
+        let count = |needle: &str| shown.iter().filter(|l| l.contains(needle)).count();
+        assert_eq!(count("the whole answer"), 1, "{shown:?}");
+        assert_eq!(count("the whole thought"), 1, "{shown:?}");
+        assert_eq!(count(":msg_c:0"), 0, "a live line for an ended block: {shown:?}");
+    })
+    .await;
+}
+
+/// The same for the session resumed at the start: the events of a block
+/// that ended while its history was fetched add nothing to the chat.
+#[tokio::test]
+async fn a_block_that_ends_during_the_resume_shows_once() {
+    let history = serde_json::json!([{
+        "id": "msg_r", "sessionID": SES, "type": "assistant", "time": { "created": 1 },
+        "content": [{ "type": "text", "text": "the whole answer" }]
+    }]);
+    with_worker(|s| s.history.push((SES.to_string(), history)), |r| async move {
+        let on = |extra: (&str, &str)| {
+            let mut v = serde_json::json!({ "sessionID": SES, "assistantMessageID": "msg_r", "ordinal": 0 });
+            v[extra.0] = extra.1.into();
+            v
+        };
+        r.send(v2keys::TEXT_DELTA, on(("delta", " answer")));
+        r.send(v2keys::TEXT_ENDED, on(("text", "the whole answer")));
+        r.send(v2keys::EXECUTION_SUCCEEDED, serde_json::json!({ "sessionID": SES }));
+        // Events are handled in order: once this row shows, so has the rest.
+        r.send(v2keys::TOOL_INPUT_STARTED, serde_json::json!({
+            "sessionID": SES, "assistantMessageID": "msg_d", "id": "call_after", "name": "bash" }));
+        r.until("the later row shows", |r| r.has_line("call_after")).await;
+        let answers = r.lines().iter().filter(|l| l.contains("answer")).count();
+        assert_eq!(answers, 1, "{:?}", r.lines());
+    })
+    .await;
+}
