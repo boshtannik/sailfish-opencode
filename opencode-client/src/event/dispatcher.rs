@@ -589,6 +589,9 @@ pub fn dispatch_v2(
             Ok(d) => {
                 if let Some(entry) = state.inbox.delivered(&d.session_id, &d.inbox_id) {
                     match &entry.kind {
+                        // The inbox follows the shown session a moment
+                        // after a switch; the prompt is in its own history.
+                        EntryKind::User { .. } if stream.current_session != Some(d.session_id.as_str()) => {}
                         EntryKind::User { text, files } => {
                             let names: Vec<String> = files.iter().map(|f| file_name(f).to_string()).collect();
                             let ts = if env.created > 0 { env.created } else { crate::i18n::now_ms() };

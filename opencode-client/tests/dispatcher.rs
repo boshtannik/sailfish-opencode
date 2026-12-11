@@ -899,6 +899,21 @@ fn inbox_events_drive_the_pending_inbox() {
     assert!(inbox_ids(&state).is_empty());
 }
 
+/// The inbox follows the shown session a moment after a switch: a prompt of
+/// the session shown before, delivered in between, stays out of the chat.
+#[test]
+fn a_prompt_delivered_after_a_switch_stays_out_of_the_opened_chat() {
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    let mut state = inbox_state();
+    run(&mut fx, &mut state, k::SESSION_INBOX_ENQUEUED, enqueued_user("msg_1", "steer"));
+    let r = serde_json::json!({ "sessionID": "ses1", "inboxID": "msg_1" });
+    let env = envelope(k::SESSION_INBOX_DELIVERED, r);
+    assert!(dispatch_v2(&env, &mut state, &mut fx.stream(Some("ses2"))));
+    assert_eq!(pushed(&fx), Vec::<String>::new());
+    assert!(inbox_ids(&state).is_empty());
+}
+
 #[test]
 fn inbox_cancelled_removes_the_entry() {
     use opencode_client::types::v2::keys as k;
