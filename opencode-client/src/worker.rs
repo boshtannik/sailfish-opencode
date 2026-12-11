@@ -1914,21 +1914,36 @@ fn refresh_sounds(sounds: &Arc<std::sync::Mutex<String>>) {
     }
 }
 
+/// A tool call the history stores as still running: its events go on after
+/// the history is shown, and update its row only if the call is known.
+struct RunningCall {
+    id: String,
+    name: String,
+    state: ToolState,
+}
+
+/// A v2 history rendered for the chat.
+struct HistoryV2 {
+    lines: Vec<String>,
+    /// The *most recent* assistant model seen in the history (`(providerID,
+    /// modelID)`), which the caller stores so the sessions/picker list can
+    /// show a model for a session the server never told us about (v2
+    /// session GET/list carry no `model`).
+    model: Option<(String, String)>,
+    running_calls: Vec<RunningCall>,
+}
+
 /// Render a v2 `MessageInfo[]` history (`GET /api/session/{id}/message`) into
 /// the same feed lines the v1 `load_history` path emits: user bubbles, `[[think]]`
 /// reasoning bubbles, answer text, inline tool rows and compaction notices.
 /// `revert_id` hides the reverted tail (id >= boundary) exactly as in v1.
-///
-/// Returns the feed lines plus the *most recent* assistant model seen in the
-/// history (`(providerID, modelID)`), which the caller stores so the
-/// sessions/picker list can show a model for a session the server never told us
-/// about (v2 session GET/list carry no `model`).
 fn history_lines_v2(
     arr: &[serde_json::Value],
     revert_id: Option<&str>,
-) -> (Vec<String>, Option<(String, String)>) {
+) -> HistoryV2 {
     use opencode_client::types::v2::message::{
         subagent_session, CompactionStatus, Content, MessageBody, MessageInfo,
+        ToolState as V2ToolState,
     };
     let mut msgs: Vec<MessageInfo> = Vec::new();
     for raw in arr {
@@ -1941,6 +1956,7 @@ fn history_lines_v2(
 
     let mut lines: Vec<String> = Vec::new();
     let mut last_model: Option<(String, String)> = None;
+    let mut running_calls: Vec<RunningCall> = Vec::new();
     for m in &msgs {
         // Hide the reverted tail (mirror SessionRevert.cleanup boundaries).
         if let Some(r) = revert_id {
@@ -1983,6 +1999,22 @@ fn history_lines_v2(
                                     &state.description(),
                                     subagent_session(name, state.metadata()).unwrap_or(""),
                                 ));
+                                let live = match state {
+                                    V2ToolState::Streaming { .. } => {
+                                        Some(ToolState::Pending { input: state.input() })
+                                    }
+                                    V2ToolState::Running { .. } => {
+                                        Some(ToolState::Running { input: state.input() })
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(live) = live {
+                                    running_calls.push(RunningCall {
+                                        id: id.clone(),
+                                        name: name.clone(),
+                                        state: live,
+                                    });
+                                }
                             }
                         }
                         Content::Unknown => log::warn!(
@@ -2038,7 +2070,7 @@ fn history_lines_v2(
             _ => {}
         }
     }
-    (lines, last_model)
+    HistoryV2 { lines, model: last_model, running_calls }
 }
 
 /// Load session history (info/parts pairs) and push strings to QML queue.
@@ -2079,18 +2111,20 @@ async fn load_history(
                 .map(|e| e.get(keys::INFO).is_none() && e.get(keys::TYPE).is_some())
                 .unwrap_or(false);
             if is_v2 {
-                let (lines, model) = history_lines_v2(&arr, revert_id.as_deref());
+                let HistoryV2 { lines, model, running_calls } =
+                    history_lines_v2(&arr, revert_id.as_deref());
                 log::info!("история сессии {session_id} (v2): {} строк", lines.len());
+                let mut st = dispatcher.lock().await;
                 // Remember the model the history reveals (the source of truth on
                 // v2, where session GET/list carry none) so the picker checkmark
                 // works for a session whose model we never saw selected live.
                 if let Some(m) = model {
-                    dispatcher
-                        .lock()
-                        .await
-                        .session_models
-                        .insert(session_id.to_string(), m);
+                    st.session_models.insert(session_id.to_string(), m);
                 }
+                for c in running_calls {
+                    st.tools.upsert(c.id, c.name, c.state);
+                }
+                drop(st);
                 if let Ok(mut q) = pending.lock() {
                     q.extend(lines);
                 }

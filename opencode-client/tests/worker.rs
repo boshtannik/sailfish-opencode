@@ -826,3 +826,39 @@ async fn a_subagents_row_in_the_history_names_its_session() {
     .await;
 }
 
+/// A subagent call the history stores as running, as `SES` holds it.
+fn running_subagent_history() -> serde_json::Value {
+    serde_json::json!([{
+        "id": "msg_a1", "sessionID": SES, "type": "assistant", "time": { "created": 1 },
+        "content": [
+            { "type": "tool", "id": "call_sub", "name": "subagent",
+              "state": { "status": "running", "input": { "description": "review" }, "metadata": {} } }
+        ]
+    }])
+}
+
+fn on_call_sub(extra: serde_json::Value) -> serde_json::Value {
+    let mut v = serde_json::json!({ "sessionID": SES, "assistantMessageID": "msg_a1", "id": "call_sub" });
+    for (key, value) in extra.as_object().unwrap() {
+        v[key] = value.clone();
+    }
+    v
+}
+
+/// A call that runs while its chat is (re)loaded, as after a switch to
+/// another chat and back, is known from the history: its end updates the
+/// row, which would otherwise spin on.
+#[tokio::test]
+async fn a_call_running_in_the_loaded_history_shows_its_end() {
+    with_worker(|s| s.history.push((SES.to_string(), running_subagent_history())), |r| async move {
+        r.until("the history shows", |r| r.has_line("call_sub")).await;
+        r.send(v2keys::TOOL_SUCCESS, on_call_sub(serde_json::json!({
+            "content": [{ "type": "text", "text": "done" }],
+            "metadata": { "sessionID": "ses_child", "status": "completed" } })));
+        r.until("the row shows the end", |r| {
+            r.has_line("call_sub\u{1f}subagent\u{1f}completed\u{1f}review\u{1f}ses_child")
+        })
+        .await;
+    })
+    .await;
+}
