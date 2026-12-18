@@ -16,8 +16,10 @@ pub const LABEL_INPUT_KEYS: &[&str] = &[
     "pattern",
     "query",
     "url",
-    "prompt",
+    // Before "prompt": the tools that take both (subagent, task) give a short
+    // label in `description` and paragraphs in `prompt`.
     "description",
+    "prompt",
 ];
 
 #[derive(Debug, Clone, Deserialize)]

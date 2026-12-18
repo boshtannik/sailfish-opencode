@@ -218,6 +218,16 @@ impl ToolState {
         }
     }
 
+    /// The tool's UI metadata, where the server keeps any.
+    pub fn metadata(&self) -> Option<&serde_json::Value> {
+        match self {
+            ToolState::Running { metadata, .. }
+            | ToolState::Completed { metadata, .. }
+            | ToolState::Error { metadata, .. } => metadata.as_ref(),
+            ToolState::Streaming { .. } | ToolState::Unknown => None,
+        }
+    }
+
     /// Short description for the inline tool row (mirrors the v1
     /// `types::tool::ToolState::description`): the human-relevant input field
     /// (command / path / pattern / …), else the streamed raw fragment, else the
@@ -240,6 +250,20 @@ impl ToolState {
         }
     }
 }
+
+/// The child session a subagent call runs in: the `sessionID` the subagent
+/// tool puts in its metadata (`tool/plugin/subagent.ts`). Only that tool's
+/// key names a session; another tool's metadata may hold anything there.
+pub fn subagent_session<'a>(tool: &str, metadata: Option<&'a serde_json::Value>) -> Option<&'a str> {
+    if tool != super::keys::SUBAGENT_TOOL {
+        return None;
+    }
+    metadata?
+        .get(super::keys::SESSION_ID)?
+        .as_str()
+        .filter(|s| !s.is_empty())
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type")]
 pub enum ToolContent {

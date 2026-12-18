@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use opencode_client::event::dispatcher::*;
+use opencode_client::event::running_blocks::{BlockKind, RunningBlocks};
 use opencode_client::state::session::SessionFsm;
 use opencode_client::types::session::SessionStatus;
 use opencode_client::types::v2::keys as k;
@@ -16,7 +17,6 @@ use opencode_client::types::v2::EventEnvelope;
 struct Fixture {
     pending: Mutex<Vec<String>>,
     status: Mutex<String>,
-    assistant_messages: HashSet<String>,
     compaction_messages: HashSet<String>,
     reasonings: HashMap<String, String>,
     reasoning_part_ids: HashSet<String>,
@@ -28,6 +28,8 @@ struct Fixture {
     compaction_seen: Option<String>,
     compacting: Mutex<bool>,
     inbox_stale: bool,
+    running_blocks: RunningBlocks,
+    ended_in_history: std::collections::HashSet<String>,
 }
 
 impl Fixture {
@@ -35,7 +37,6 @@ impl Fixture {
         Self {
             pending: Mutex::new(Vec::new()),
             status: Mutex::new(String::new()),
-            assistant_messages: HashSet::new(),
             compaction_messages: HashSet::new(),
             reasonings: HashMap::new(),
             reasoning_part_ids: HashSet::new(),
@@ -47,6 +48,8 @@ impl Fixture {
             compaction_seen: None,
             compacting: Mutex::new(false),
             inbox_stale: false,
+            running_blocks: RunningBlocks::default(),
+            ended_in_history: Default::default(),
         }
     }
 
@@ -56,7 +59,6 @@ impl Fixture {
         StreamState {
             pending: &self.pending,
             status: &self.status,
-            assistant_messages: &mut self.assistant_messages,
             compaction_messages: &mut self.compaction_messages,
             reasonings: &mut self.reasonings,
             reasoning_part_ids: &self.reasoning_part_ids,
@@ -69,6 +71,8 @@ impl Fixture {
             compaction_seen: &mut self.compaction_seen,
             compacting: &self.compacting,
             inbox_stale: &mut self.inbox_stale,
+            running_blocks: &mut self.running_blocks,
+            ended_in_history: &self.ended_in_history,
         }
     }
 }
@@ -109,9 +113,8 @@ fn dispatch(stream: &mut StreamState<'_>, env: &EventEnvelope) {
 #[test]
 fn answer_delta_line_carries_block_key() {
     let mut fx = Fixture::new();
-    fx.assistant_messages.insert("msg1".to_string());
     {
-        let mut stream = fx.stream(None);
+        let mut stream = fx.stream(Some("ses"));
         dispatch(&mut stream, &text_delta(k::TEXT_DELTA, "msg1", 0, "hello"));
     }
     let q = fx.pending.lock().unwrap();
@@ -125,7 +128,7 @@ fn answer_delta_line_carries_block_key() {
 fn reasoning_delta_line_carries_block_key() {
     let mut fx = Fixture::new();
     {
-        let mut stream = fx.stream(None);
+        let mut stream = fx.stream(Some("ses"));
         dispatch(&mut stream, &text_delta(k::REASONING_DELTA, "msg1", 3, "why"));
     }
     let q = fx.pending.lock().unwrap();
@@ -140,9 +143,8 @@ fn reasoning_delta_line_carries_block_key() {
 #[test]
 fn reasoning_and_text_blocks_of_one_message_have_distinct_keys() {
     let mut fx = Fixture::new();
-    fx.assistant_messages.insert("msg1".to_string());
     {
-        let mut stream = fx.stream(None);
+        let mut stream = fx.stream(Some("ses"));
         dispatch(&mut stream, &text_delta(k::REASONING_DELTA, "msg1", 0, "think"));
         dispatch(&mut stream, &text_delta(k::TEXT_DELTA, "msg1", 0, "answer"));
     }
@@ -152,19 +154,6 @@ fn reasoning_and_text_blocks_of_one_message_have_distinct_keys() {
     assert_eq!(q.len(), 2, "{q:?}");
     assert!(q[0].contains("[[thinklive]]"), "{}", q[0]);
     assert!(q[1].contains("[[answerlive]]"), "{}", q[1]);
-}
-
-/// A text delta of a message that never registered (not in
-/// `assistant_messages`) is ignored — no line pushed.
-#[test]
-fn text_delta_of_unregistered_message_is_ignored() {
-    let mut fx = Fixture::new();
-    {
-        let mut stream = fx.stream(None);
-        dispatch(&mut stream, &text_delta(k::TEXT_DELTA, "msgX", 0, "hello"));
-    }
-    let q = fx.pending.lock().unwrap();
-    assert!(q.is_empty(), "{q:?}");
 }
 
 /// `session.compaction.ended` records the session to reload, so the SSE
@@ -421,7 +410,7 @@ fn tool_lifecycle_pushes_tool_lines() {
     let mut fx = Fixture::new();
     let mut state = DispatcherState::default();
     {
-        let mut stream = fx.stream(None);
+        let mut stream = fx.stream(Some("ses"));
         let started = envelope(
             k::TOOL_INPUT_STARTED,
             serde_json::json!({
@@ -466,7 +455,7 @@ fn tool_progress_does_not_push_lines() {
     let mut fx = Fixture::new();
     let mut state = DispatcherState::default();
     {
-        let mut stream = fx.stream(None);
+        let mut stream = fx.stream(Some("ses"));
         let started = envelope(
             k::TOOL_INPUT_STARTED,
             serde_json::json!({
@@ -490,6 +479,108 @@ fn tool_progress_does_not_push_lines() {
     let q = fx.pending.lock().unwrap();
     let tools: Vec<&String> = q.iter().filter(|l| l.contains("[[tool]]")).collect();
     assert_eq!(tools.len(), 1, "progress must not push: {q:?}");
+}
+
+/// The `[[tool]]` rows `events` push, in order, for a fresh dispatcher
+/// showing their session.
+fn tool_rows(events: &[(&str, serde_json::Value)]) -> Vec<String> {
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    {
+        let mut stream = fx.stream(Some("ses"));
+        for (kind, data) in events {
+            assert!(dispatch_v2(&envelope(kind, data.clone()), &mut state, &mut stream));
+        }
+    }
+    let q = fx.pending.lock().unwrap();
+    q.iter().filter(|l| l.contains("[[tool]]")).cloned().collect()
+}
+
+/// The fifth field of a `[[tool]]` row: the subagent's session, or "".
+fn child_session(row: &str) -> &str {
+    row.split('\u{1f}').nth(4).expect("a fifth field")
+}
+
+fn tool_event(name: Option<&str>, extra: serde_json::Value) -> serde_json::Value {
+    let mut v = serde_json::json!({ "sessionID": "ses", "assistantMessageID": "msg1", "id": "call_1" });
+    if let Some(n) = name {
+        v["name"] = n.into();
+    }
+    for (key, value) in extra.as_object().unwrap() {
+        v[key] = value.clone();
+    }
+    v
+}
+
+/// A subagent's progress names the session it runs in: the row is pushed
+/// again once, carrying it, so the row can open that session while the
+/// subagent still works. Later progress pushes nothing.
+#[test]
+fn a_subagents_progress_names_its_session_once() {
+    let meta = serde_json::json!({ "metadata": { "sessionID": "ses_child", "status": "running" } });
+    let rows = tool_rows(&[
+        (k::TOOL_INPUT_STARTED, tool_event(Some("subagent"), serde_json::json!({}))),
+        (k::TOOL_PROGRESS, tool_event(None, meta.clone())),
+        (k::TOOL_PROGRESS, tool_event(None, meta)),
+    ]);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(child_session(&rows[0]), "");
+    assert_eq!(child_session(&rows[1]), "ses_child");
+}
+
+/// The session learned from progress stays on the row when the success
+/// carries no metadata.
+#[test]
+fn a_subagents_session_outlasts_its_success() {
+    let rows = tool_rows(&[
+        (k::TOOL_INPUT_STARTED, tool_event(Some("subagent"), serde_json::json!({}))),
+        (k::TOOL_PROGRESS, tool_event(None, serde_json::json!({ "metadata": { "sessionID": "ses_child" } }))),
+        (k::TOOL_SUCCESS, tool_event(None, serde_json::json!({ "content": [{ "type": "text", "text": "done" }] }))),
+    ]);
+    let last = rows.last().unwrap();
+    assert!(last.contains("completed"), "{last}");
+    assert_eq!(child_session(last), "ses_child");
+}
+
+/// A success that names the session is enough on its own, and so is a
+/// failure: the session holds the subagent's work either way.
+#[test]
+fn a_subagents_success_or_failure_names_its_session() {
+    for end in [k::TOOL_SUCCESS, k::TOOL_FAILED] {
+        let rows = tool_rows(&[
+            (k::TOOL_INPUT_STARTED, tool_event(Some("subagent"), serde_json::json!({}))),
+            (end, tool_event(None, serde_json::json!({
+                "content": [], "error": { "type": "unknown", "message": "boom" },
+                "metadata": { "sessionID": "ses_child" } }))),
+        ]);
+        assert_eq!(child_session(rows.last().unwrap()), "ses_child", "{end}: {rows:?}");
+    }
+}
+
+/// Only the subagent tool's `sessionID` names a child session; another
+/// tool's metadata may hold any value under that key.
+#[test]
+fn other_tools_name_no_session() {
+    let rows = tool_rows(&[
+        (k::TOOL_INPUT_STARTED, tool_event(Some("bash"), serde_json::json!({}))),
+        (k::TOOL_PROGRESS, tool_event(None, serde_json::json!({ "metadata": { "sessionID": "ses_x" } }))),
+        (k::TOOL_SUCCESS, tool_event(None, serde_json::json!({ "content": [], "metadata": { "sessionID": "ses_x" } }))),
+    ]);
+    assert_eq!(rows.len(), 2, "progress of another tool pushes nothing: {rows:?}");
+    assert!(rows.iter().all(|r| child_session(r).is_empty()), "{rows:?}");
+}
+
+/// A metadata `sessionID` that is not a non-empty string names nothing.
+#[test]
+fn a_malformed_session_names_nothing() {
+    for bad in [serde_json::json!(""), serde_json::json!(42), serde_json::json!(null)] {
+        let rows = tool_rows(&[
+            (k::TOOL_INPUT_STARTED, tool_event(Some("subagent"), serde_json::json!({}))),
+            (k::TOOL_PROGRESS, tool_event(None, serde_json::json!({ "metadata": { "sessionID": bad } }))),
+        ]);
+        assert_eq!(rows.len(), 1, "{bad}: {rows:?}");
+        assert_eq!(child_session(&rows[0]), "");
+    }
 }
 
 /// A business/turn failure (quota, provider, …) arrives as `step.failed`
@@ -808,6 +899,21 @@ fn inbox_events_drive_the_pending_inbox() {
     assert!(inbox_ids(&state).is_empty());
 }
 
+/// The inbox follows the shown session a moment after a switch: a prompt of
+/// the session shown before, delivered in between, stays out of the chat.
+#[test]
+fn a_prompt_delivered_after_a_switch_stays_out_of_the_opened_chat() {
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    let mut state = inbox_state();
+    run(&mut fx, &mut state, k::SESSION_INBOX_ENQUEUED, enqueued_user("msg_1", "steer"));
+    let r = serde_json::json!({ "sessionID": "ses1", "inboxID": "msg_1" });
+    let env = envelope(k::SESSION_INBOX_DELIVERED, r);
+    assert!(dispatch_v2(&env, &mut state, &mut fx.stream(Some("ses2"))));
+    assert_eq!(pushed(&fx), Vec::<String>::new());
+    assert!(inbox_ids(&state).is_empty());
+}
+
 #[test]
 fn inbox_cancelled_removes_the_entry() {
     use opencode_client::types::v2::keys as k;
@@ -939,5 +1045,184 @@ fn a_revert_commit_asks_for_an_inbox_resync() {
         let mut state = inbox_state();
         run(&mut fx, &mut state, kind, serde_json::json!({ "sessionID": "ses1" }));
         assert!(!fx.inbox_stale, "{kind} has not touched the inbox");
+    }
+}
+
+/// The events of another session than the shown one: a subagent's step and
+/// answer, which run while its parent's chat is on screen.
+fn another_sessions_turn() -> Vec<EventEnvelope> {
+    let on = |kind: &str, extra: serde_json::Value| {
+        let mut v = serde_json::json!({ "sessionID": "ses_child", "assistantMessageID": "msg_c" });
+        for (key, value) in extra.as_object().unwrap() {
+            v[key] = value.clone();
+        }
+        envelope(kind, v)
+    };
+    vec![
+        on(k::STEP_STARTED, serde_json::json!({})),
+        on(k::TEXT_STARTED, serde_json::json!({ "ordinal": 0 })),
+        on(k::TEXT_DELTA, serde_json::json!({ "ordinal": 0, "delta": "the child's answer" })),
+        on(k::REASONING_DELTA, serde_json::json!({ "ordinal": 0, "delta": "the child's thoughts" })),
+        on(k::TOOL_INPUT_STARTED, serde_json::json!({ "id": "call_c", "name": "bash" })),
+        on(k::TOOL_SUCCESS, serde_json::json!({ "id": "call_c", "content": [] })),
+    ]
+}
+
+/// Another session's answer, reasoning and tools stay out of the shown
+/// chat: they belong to that session's own history.
+#[test]
+fn another_sessions_turn_stays_out_of_the_chat() {
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    {
+        let mut stream = fx.stream(Some("ses"));
+        for env in another_sessions_turn() {
+            dispatch_v2(&env, &mut state, &mut stream);
+        }
+    }
+    assert!(fx.pending.lock().unwrap().is_empty(), "{:?}", fx.pending.lock().unwrap());
+    assert!(fx.reasonings.is_empty(), "{:?}", fx.reasonings);
+    assert_eq!(state.tools.state_of("call_c").map(|_| ()), None);
+}
+
+/// With no session shown yet (before the resume), no session's turn shows.
+#[test]
+fn no_turn_shows_before_a_session_is_shown() {
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    {
+        let mut stream = fx.stream(None);
+        for env in another_sessions_turn() {
+            dispatch_v2(&env, &mut state, &mut stream);
+        }
+    }
+    assert!(fx.pending.lock().unwrap().is_empty(), "{:?}", fx.pending.lock().unwrap());
+}
+
+/// A turn's event without the session it belongs to is a broken event, not
+/// another session's: it is reported as unparseable, as its handler does.
+#[test]
+fn a_turn_event_without_its_session_is_reported() {
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    let mut stream = fx.stream(Some("ses"));
+    for session in [None, Some(serde_json::json!(7))] {
+        let mut data = serde_json::json!({ "assistantMessageID": "msg1", "ordinal": 0, "delta": "hello" });
+        if let Some(s) = session {
+            data["sessionID"] = s;
+        }
+        let handled = dispatch_v2(&envelope(k::TEXT_DELTA, data.clone()), &mut state, &mut stream);
+        assert!(!handled, "{data} was taken for another session's");
+    }
+}
+
+/// Another session's step still counts for that session: it is busy. (Its
+/// model is recorded too: `v2_step_started_records_the_model`.)
+#[test]
+fn another_sessions_step_still_marks_it_busy() {
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    {
+        let mut stream = fx.stream(Some("ses"));
+        let step = envelope(k::STEP_STARTED, serde_json::json!({ "sessionID": "ses_child", "assistantMessageID": "msg_c" }));
+        dispatch_v2(&step, &mut state, &mut stream);
+    }
+    assert_eq!(status_token_for(&state, "ses_child"), opencode_client::markers::STATUS_BUSY);
+}
+
+/// The running blocks of `session` as `(kind, key, text)`.
+fn running(fx: &Fixture, session: &str) -> Vec<(BlockKind, String, String)> {
+    fx.running_blocks
+        .of(session)
+        .iter()
+        .map(|b| (b.kind, b.key.clone(), b.text.clone()))
+        .collect()
+}
+
+/// Another session's running blocks are kept, keyed as its chat keys them,
+/// for when that session is opened mid-block.
+#[test]
+fn another_sessions_running_blocks_are_kept() {
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    {
+        let mut stream = fx.stream(Some("ses"));
+        for env in another_sessions_turn() {
+            dispatch_v2(&env, &mut state, &mut stream);
+        }
+    }
+    assert_eq!(
+        running(&fx, "ses_child"),
+        vec![
+            (BlockKind::Answer, "t:msg_c:0".into(), "the child's answer".into()),
+            (BlockKind::Reasoning, "r:msg_c:0".into(), "the child's thoughts".into()),
+        ]
+    );
+}
+
+/// The shown session's running blocks are kept too, for a switch away and
+/// back while one runs.
+#[test]
+fn the_shown_sessions_running_blocks_are_kept() {
+    let mut fx = Fixture::new();
+    {
+        let mut stream = fx.stream(Some("ses"));
+        dispatch(&mut stream, &text_delta(k::TEXT_DELTA, "msg1", 0, "hello"));
+    }
+    assert_eq!(running(&fx, "ses"), vec![(BlockKind::Answer, "t:msg1:0".into(), "hello".into())]);
+}
+
+/// A block's end drops it: the server stores the ended block, so the
+/// history has it.
+#[test]
+fn an_ended_block_is_no_longer_running() {
+    let mut fx = Fixture::new();
+    let ended = |kind: &str| {
+        envelope(kind, serde_json::json!({
+            "sessionID": "ses_child", "assistantMessageID": "msg_c", "ordinal": 0, "text": "all of it" }))
+    };
+    {
+        let mut stream = fx.stream(Some("ses"));
+        let mut state = DispatcherState::default();
+        for env in another_sessions_turn() {
+            dispatch_v2(&env, &mut state, &mut stream);
+        }
+        dispatch_v2(&ended(k::REASONING_ENDED), &mut state, &mut stream);
+    }
+    assert_eq!(
+        running(&fx, "ses_child"),
+        vec![(BlockKind::Answer, "t:msg_c:0".into(), "the child's answer".into())]
+    );
+    {
+        let mut stream = fx.stream(Some("ses"));
+        dispatch(&mut stream, &ended(k::TEXT_ENDED));
+    }
+    assert!(running(&fx, "ses_child").is_empty());
+}
+
+/// A step or a run that ends without its blocks' ends (an abort, a
+/// failure) leaves no block running.
+#[test]
+fn a_sessions_step_or_run_end_drops_its_running_blocks() {
+    for end in [
+        k::STEP_ENDED,
+        k::STEP_FAILED,
+        k::EXECUTION_SUCCEEDED,
+        k::EXECUTION_INTERRUPTED,
+        k::EXECUTION_FAILED,
+    ] {
+        let mut fx = Fixture::new();
+        {
+            let mut stream = fx.stream(Some("ses"));
+            let mut state = DispatcherState::default();
+            for env in another_sessions_turn() {
+                dispatch_v2(&env, &mut state, &mut stream);
+            }
+            dispatch(&mut stream, &text_delta(k::TEXT_DELTA, "msg1", 0, "the shown one's"));
+            let body = serde_json::json!({ "sessionID": "ses_child", "assistantMessageID": "msg_c" });
+            dispatch_v2(&envelope(end, body), &mut state, &mut stream);
+        }
+        assert!(running(&fx, "ses_child").is_empty(), "{end}");
+        assert_eq!(running(&fx, "ses").len(), 1, "{end}");
     }
 }

@@ -124,6 +124,16 @@ pub fn inbox_update_outcome(status: u16) -> Result<InboxUpdate, String> {
     }
 }
 
+/// `…/api/session`, listing root sessions only, as opencode's own clients
+/// do: `parentID=null` is the literal the server decodes as null.
+pub fn sessions_url(base: &str, directory: Option<&str>) -> String {
+    let url = format!("{base}/api/session?parentID=null");
+    match directory {
+        Some(d) => format!("{url}&directory={}", urlencode(d)),
+        None => url,
+    }
+}
+
 /// `…/api/session/{id}/inbox`, or one item of it with `inbox_id`. The ids
 /// are escaped, so one holding `/`, `?` or `#` stays a single path segment.
 pub fn inbox_url(base: &str, session_id: &str, inbox_id: Option<&str>) -> String {

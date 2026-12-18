@@ -54,10 +54,11 @@ pub const REVERTED_TAG: &str = "[[reverted]]";
 /// (`[[draft]]<text>`); QML appends it to whatever is being typed.
 pub const RESTORE_DRAFT_TAG: &str = "[[draft]]";
 /// Tool-call line, rendered INLINE in the transcript (like opencode's TUI):
-/// `[[t:<ms>]][[tool]]<callID>\u001f<name>\u001f<status>\u001f<text>`.
+/// `[[t:<ms>]][[tool]]<callID>\u001f<name>\u001f<status>\u001f<text>\u001f<session>`.
 /// The worker re-emits it on EVERY state change; QML keeps one row per
 /// `callID` and replaces it in place. `status` ∈ `running` | `completed` |
-/// `error`; `text` is the command/path/pattern (newlines flattened).
+/// `error`; `text` is the command/path/pattern (newlines flattened);
+/// `session` is the child session a subagent runs in, or empty.
 pub const TOOL_OPEN: &str = "[[tool]]";
 /// Model switch divider: `[[modelswitch]]<providerID>\u001f<modelID>\u001f<variant>`.
 /// Rendered by QML as a slim "Switched to <model> · <reasoning>" row, both live
@@ -79,9 +80,9 @@ pub const TTS_STOP_TAG: &str = "[[ttsstop]]";
 /// Control: STT cycle finished (worker emits; QML stops the mic loader).
 pub const STT_DONE_TAG: &str = "[[sttdone]]";
 /// Control: drop the whole visible transcript (`[[clearfeed]]`). The worker
-/// emits it right before re-loading a session's history when the server
-/// reports the session was compacted, so QML replaces the feed instead of
-/// appending the reloaded history to the old one.
+/// emits it right before loading a session's history, on an open and when
+/// the server reports the session was compacted, so QML replaces the feed
+/// instead of appending the loaded history to the old one.
 pub const CLEAR_FEED_TAG: &str = "[[clearfeed]]";
 
 // i18n tokens (see `i18n.rs`): the worker cannot call QML `qsTr`, so instead
@@ -196,12 +197,18 @@ pub fn user_text_with_attachments(text: &str, names: &[String]) -> String {
 
 /// Build an inline tool-call line. Newlines and the arg separator are flattened
 /// to spaces so the line survives the `\u001e`-joined / `\u001f`-split protocol.
-pub fn proto_tool_line(ts: u64, call_id: &str, name: &str, status: &str, text: &str) -> String {
-    let clean: String = text
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' || c == ARG_SEP { ' ' } else { c })
-        .collect();
-    let body = format!("{TOOL_OPEN}{call_id}{ARG_SEP}{name}{ARG_SEP}{status}{ARG_SEP}{clean}");
+/// `child_session` is the session a subagent runs in, or "".
+pub fn proto_tool_line(ts: u64, call_id: &str, name: &str, status: &str, text: &str, child_session: &str) -> String {
+    let flat = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c == '\n' || c == '\r' || c == ARG_SEP { ' ' } else { c })
+            .collect()
+    };
+    let body = format!(
+        "{TOOL_OPEN}{call_id}{ARG_SEP}{name}{ARG_SEP}{status}{ARG_SEP}{}{ARG_SEP}{}",
+        flat(text),
+        flat(child_session)
+    );
     proto_line(ts, &body)
 }
 

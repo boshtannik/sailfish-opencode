@@ -7,6 +7,8 @@ Item {
     height: Theme.itemSizeSmall
 
     property var appWindow
+    // Replaces the model button when set (a subagent's read-only session).
+    property string title: ""
 
     // Server-reported retry status: `retry|<next_ms>|<attempt>|<message>`
     // (set by the worker on the `session.status` SSE event, see worker.rs).
@@ -32,6 +34,7 @@ Item {
     BackgroundItem {
         id: modelButton
         anchors.fill: parent
+        enabled: statusHeader.title === ""
         onClicked: appWindow.openModelPickerFromHeader()
     }
 
@@ -55,7 +58,10 @@ Item {
             rightMargin: Theme.paddingMedium
             verticalCenter: parent.verticalCenter
         }
-        text: appWindow ? appWindow.currentModelText + "  ▾" : ""
+        text: statusHeader.title !== "" ? statusHeader.title
+                                        : (appWindow ? appWindow.currentModelText + "  ▾" : "")
+        // The title is written by the model (a subagent's task): never markup.
+        textFormat: Text.PlainText
         truncationMode: TruncationMode.Fade
         color: modelButton.highlighted ? Theme.highlightColor : Theme.primaryColor
         font.pixelSize: appWindow ? appWindow.fs(Theme.fontSizeSmall) : Theme.fontSizeSmall

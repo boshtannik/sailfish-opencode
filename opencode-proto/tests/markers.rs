@@ -58,10 +58,24 @@ fn user_line_appends_msg_id_only_when_known() {
 /// the unit-separator framing.
 #[test]
 fn tool_line_flattens_separators() {
-    let line = proto_tool_line(3, "call_1", "bash", "running", "ls\n-a\u{1f}x");
-    assert!(line.starts_with("[[t:3]][[tool]]call_1\u{1f}bash\u{1f}running\u{1f}"));
-    assert!(line.ends_with("ls -a x"));
-    assert!(!line.contains('\n'));
+    let line = proto_tool_line(3, "call_1", "bash", "running", "ls\n-a\u{1f}x", "");
+    assert_eq!(line, "[[t:3]][[tool]]call_1\u{1f}bash\u{1f}running\u{1f}ls -a x\u{1f}");
+}
+
+/// A subagent's row carries the session it runs in as a fifth field, after
+/// the text, so the fields QML already reads keep their places.
+#[test]
+fn tool_line_carries_the_child_session() {
+    let line = proto_tool_line(3, "call_1", "subagent", "running", "review", "ses_child");
+    assert_eq!(line, "[[t:3]][[tool]]call_1\u{1f}subagent\u{1f}running\u{1f}review\u{1f}ses_child");
+}
+
+/// The session id is flattened like the text, so a stray separator cannot
+/// add a field.
+#[test]
+fn tool_line_flattens_the_child_session() {
+    let line = proto_tool_line(3, "call_1", "subagent", "running", "review", "ses\u{1f}x\ny");
+    assert!(line.ends_with("\u{1f}review\u{1f}ses x y"), "{line:?}");
 }
 
 #[test]

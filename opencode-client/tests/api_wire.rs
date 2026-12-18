@@ -282,3 +282,20 @@ fn fold_models_handles_empty_catalog() {
     let out = fold_models_into_providers(&json!({ "data": [] }));
     assert_eq!(out["providers"].as_array().unwrap().len(), 0);
 }
+
+/// The session list asks for root sessions only (`parentID=null`, the
+/// literal the server decodes as null): a subagent's session belongs to the
+/// session that started it, as in opencode's own app, TUI and CLI.
+#[test]
+fn sessions_url_asks_for_root_sessions_only() {
+    assert_eq!(sessions_url("http://h", None), "http://h/api/session?parentID=null");
+}
+
+/// The directory is escaped, so a path holding `&` or `#` stays one value.
+#[test]
+fn sessions_url_escapes_the_directory() {
+    assert_eq!(
+        sessions_url("http://h", Some("/home/a&b #c")),
+        "http://h/api/session?parentID=null&directory=%2Fhome%2Fa%26b%20%23c"
+    );
+}

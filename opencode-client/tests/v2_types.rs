@@ -201,3 +201,17 @@ fn recognised_v2_has_no_duplicates() {
         "RECOGNISED_V2 has duplicate entries"
     );
 }
+
+/// A subagent call is labelled by its short `description` ("a short 3-5
+/// word label for the task, displayed to the user", says the tool's schema),
+/// not by the prompt it hands the subagent, which runs to paragraphs.
+#[test]
+fn a_subagent_call_is_labelled_by_its_task() {
+    let state: ToolState = serde_json::from_value(json!({
+        "status": "running",
+        "input": {"agent": "general", "description": "Review the parser",
+                  "prompt": "Read src/parse.rs and list every place that\npanics on bad input."}
+    }))
+    .expect("tool state deserialises");
+    assert_eq!(state.description(), "Review the parser");
+}
