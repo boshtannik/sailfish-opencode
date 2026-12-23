@@ -43,3 +43,12 @@ fn cancel_inbox_names_the_session_and_the_item() {
     assert_eq!(c.to_value(), json!({ "cmd": "cancel_inbox", "session": "ses1", "id": "msg_1" }));
     assert!(matches!(parse(c.to_value()), Cmd::CancelInbox { .. }));
 }
+
+/// An open that leaves out `child` opens a session to keep.
+#[test]
+fn open_is_a_child_only_when_asked() {
+    assert!(matches!(parse(json!({ "cmd": "open", "id": "ses1" })), Cmd::Open { child: false, .. }));
+    let c = Cmd::Open { id: "ses_c".into(), child: true };
+    assert_eq!(c.to_value(), json!({ "cmd": "open", "id": "ses_c", "child": true }));
+    assert!(matches!(parse(c.to_value()), Cmd::Open { child: true, .. }));
+}

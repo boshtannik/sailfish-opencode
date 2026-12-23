@@ -246,7 +246,16 @@ pub struct AppBridge {
         let id = id.to_string();
         log::info!("QML open_session -> {id:?}");
         if !id.is_empty() {
-            self.push_command(Cmd::Open { id }.to_value());
+            self.push_command(Cmd::Open { id, child: false }.to_value());
+        }
+    }),
+    /// QML: show a subagent's session, opened from its parent's tool row.
+    /// It is not remembered as the session to resume.
+    open_child_session: qt_method!(fn open_child_session(&self, id: QString) {
+        let id = id.to_string();
+        log::info!("QML open_child_session -> {id:?}");
+        if !id.is_empty() {
+            self.push_command(Cmd::Open { id, child: true }.to_value());
         }
     }),
     /// QML: rename a session.

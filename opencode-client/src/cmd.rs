@@ -26,8 +26,13 @@ pub enum Cmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
+    /// Show a session. A `child` is a subagent's session opened from its
+    /// parent's row: shown, but not remembered as the session to resume,
+    /// since the page that shows it is gone on the next start.
     Open {
         id: String,
+        #[serde(default)]
+        child: bool,
     },
     Rename {
         id: String,

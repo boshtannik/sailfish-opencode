@@ -167,20 +167,29 @@ struct TurnState<'a> {
     text_order: &'a mut Vec<String>,
     text_live: &'a mut std::collections::HashMap<String, String>,
     spoken_parts: &'a mut std::collections::HashSet<String>,
-    assistant_messages: &'a std::collections::HashSet<String>,
     compaction_messages: &'a std::collections::HashSet<String>,
     reasonings: &'a mut std::collections::HashMap<String, String>,
     reasoning_order: &'a mut Vec<String>,
     reasoning_part_ids: &'a mut std::collections::HashSet<String>,
     live_reasoned_ids: &'a mut std::collections::HashSet<String>,
+    /// See `StreamState::ended_in_history`.
+    ended_in_history: &'a std::collections::HashSet<String>,
     last_reasoning_push: &'a mut u64,
     last_answer_push: &'a mut u64,
     current_session: Option<&'a str>,
+    shown_child: bool,
     pending: &'a Arc<std::sync::Mutex<Vec<String>>>,
     voice: &'a Arc<voice::VoiceState>,
 }
 
 impl<'a> TurnState<'a> {
+    /// Whether to read answers aloud as they end. A subagent's are only
+    /// shown: what is read aloud is the user's own chat.
+    fn speaks_answers(&self) -> bool {
+        let mode = self.voice.tts_mode.lock().map(|m| *m).unwrap_or_default();
+        mode == voice::TtsMode::Auto && !self.shown_child
+    }
+
     /// v2 terminal streaming events: `session.text.ended` / `session.reasoning.ended`
     /// carry the final text of one block (v1 delivered the same at
     /// `message.part.updated`; hence the shared accumulator semantics).
@@ -196,10 +205,15 @@ impl<'a> TurnState<'a> {
                 else {
                     return;
                 };
-                if !self.assistant_messages.contains(&d.assistant_message_id) {
+                // The shown session's block, even one whose step started
+                // before the session was shown.
+                if self.current_session != Some(d.session_id.as_str()) {
                     return;
                 }
                 let key = v2_text_key(&d.assistant_message_id, d.ordinal);
+                if self.ended_in_history.contains(&key) {
+                    return;
+                }
                 if self.compaction_messages.contains(&d.assistant_message_id) {
                     self.spoken_parts.insert(key.clone());
                 }
@@ -216,8 +230,7 @@ impl<'a> TurnState<'a> {
                             &key,
                         ));
                     }
-                    let tts_mode = self.voice.tts_mode.lock().map(|m| *m).unwrap_or_default();
-                    if tts_mode == voice::TtsMode::Auto
+                    if self.speaks_answers()
                         && self.current_session == Some(d.session_id.as_str())
                         && !self.voice.dictating()
                         && self.spoken_parts.insert(key.clone())
@@ -232,10 +245,15 @@ impl<'a> TurnState<'a> {
                 else {
                     return;
                 };
-                if !self.assistant_messages.contains(&d.assistant_message_id) {
+                // The shown session's block, even one whose step started
+                // before the session was shown.
+                if self.current_session != Some(d.session_id.as_str()) {
                     return;
                 }
                 let key = v2_reasoning_key(&d.assistant_message_id, d.ordinal);
+                if self.ended_in_history.contains(&key) {
+                    return;
+                }
                 self.reasoning_part_ids.insert(key.clone());
                 if self
                     .reasonings
@@ -327,8 +345,7 @@ impl<'a> TurnState<'a> {
                     q.push(proto_line(now_ms(), text.trim_end()));
                 }
             }
-            let tts_mode = self.voice.tts_mode.lock().map(|m| *m).unwrap_or_default();
-            if tts_mode == voice::TtsMode::Auto && !aborted {
+            if self.speaks_answers() && !aborted {
                 for pid in self.text_order.iter() {
                     if self.spoken_parts.contains(pid) || self.voice.dictating() {
                         continue;
@@ -406,12 +423,13 @@ pub async fn run_stream<A: api::OpenCodeApi>(
     // Accumulate assistant text parts by part.id (see example full_cycle).
     let mut parts: std::collections::HashMap<String, String> = Default::default();
     let mut current_session: Option<String> = None;
+    // The shown session is a subagent's, opened from its parent's tool row:
+    // shown read-only, so nothing is sent to it or set on it.
+    let mut shown_child = false;
     // Per-session agent mode (build/plan) as chosen in the UI. Must be re-sent
     // on every prompt: the server resets the session agent to "build" when a
     // prompt arrives without an agent, which silently disables plan mode.
     let mut session_agents: std::collections::HashMap<String, String> = Default::default();
-    // IDs of assistant messages — only their text parts go into the answer.
-    let mut assistant_messages: std::collections::HashSet<String> = Default::default();
     // Model "reasoning": accumulate reasoning parts by part.id (same as text).
     // Two event sources feed this map:
     //   - `message.part.updated` with `Part::Reasoning` — a FULL part. The server
@@ -448,6 +466,10 @@ pub async fn run_stream<A: api::OpenCodeApi>(
     // `type:"reasoning"` parts and streams as `[[thinklive]]` (see above).
     let mut text_live: std::collections::HashMap<String, String> = Default::default();
     let mut last_answer_push: u64 = 0;
+    // Every session's running blocks, to show from their start when a
+    // session is opened mid-block. A reconnect starts it empty: the deltas
+    // sent while disconnected are gone.
+    let mut running_blocks = event::running_blocks::RunningBlocks::default();
     // Answer text part.ids in ARRIVAL ORDER. A turn may contain several text
     // parts (text → tool → text); the map keyed by id cannot keep the sequence
     // and sorting by value would shuffle the answer. Each part is also spoken
@@ -494,7 +516,9 @@ pub async fn run_stream<A: api::OpenCodeApi>(
     refresh_models(&client, &models).await;
     refresh_sounds(&sounds);
     // Resume the last session on startup — the chat shows its history.
-    resume_last_session(
+    // The blocks the history loaded last holds as ended. Events queue while
+    // it is fetched, so a block's last events may follow its history.
+    let mut ended_in_history = resume_last_session(
         &client,
         &mut current_session,
         &current_session_shared,
@@ -551,15 +575,16 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                 text_order: &mut text_order,
                 text_live: &mut text_live,
                 spoken_parts: &mut spoken_parts,
-                assistant_messages: &assistant_messages,
                 compaction_messages: &compaction_messages,
                 reasonings: &mut reasonings,
                 reasoning_order: &mut reasoning_order,
                 reasoning_part_ids: &mut reasoning_part_ids,
                 live_reasoned_ids: &mut live_reasoned_ids,
+                ended_in_history: &ended_in_history,
                 last_reasoning_push: &mut last_reasoning_push,
                 last_answer_push: &mut last_answer_push,
                 current_session: current_session.as_deref(),
+                shown_child,
                 pending: &worker_pending,
                 voice: &voice,
             }
@@ -603,7 +628,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             let mut stream = event::dispatcher::StreamState {
                                 pending: &*worker_pending,
                                 status: &*status,
-                                assistant_messages: &mut assistant_messages,
                                 compaction_messages: &mut compaction_messages,
                                 reasonings: &mut reasonings,
                                 reasoning_part_ids: &reasoning_part_ids,
@@ -616,6 +640,8 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 compaction_seen: &mut compaction_seen,
                                 compacting: &*compacting,
                                 inbox_stale: &mut inbox_stale,
+                                running_blocks: &mut running_blocks,
+                                ended_in_history: &ended_in_history,
                             };
                             let mut st = dispatcher.lock().await;
                             let _ = event::dispatcher::dispatch_v2(&env, &mut st, &mut stream);
@@ -669,7 +695,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             if current_session.as_deref() == Some(sid.as_str()) {
                                 log::info!("session compacted: reloading history of {sid}");
                                 parts.clear();
-                                assistant_messages.clear();
                                 compaction_messages.clear();
                                 reasonings.clear();
                                 reasoning_order.clear();
@@ -681,10 +706,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     *g = false;
                                 }
                                 clear_tools(&dispatcher, &tools).await;
-                                if let Ok(mut q) = worker_pending.lock() {
-                                    q.push(CLEAR_FEED_TAG.to_string());
-                                }
-                                load_history(&client, &sid, &worker_pending, &dispatcher).await;
+                                ended_in_history = load_history(&client, &sid, &worker_pending, &dispatcher, true).await;
                                 refresh_sessions(&client, &sessions, &dispatcher).await;
                                 refresh_todo(&client, &sid, &todos).await;
                             } else {
@@ -733,13 +755,13 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             Ok(sess) => match sess["id"].as_str() {
                                 Some(id) => {
                                     log::info!("new session: {id}");
+                                    shown_child = false;
                                         // FIXME: Batches of similar calls - maybe move centralize
                                         // into function like clean(vec![PARTS, REASONINGS,
                                         // REASONING_ORDER, TEXT_LIVE, TEXT_ORDER])?
                                     current_session = Some(id.to_string());
                                     persist_last_session(Some(id));
                                     parts.clear();
-                                    assistant_messages.clear();
                                     compaction_messages.clear();
                                     reasonings.clear();
                                     reasoning_order.clear();
@@ -784,15 +806,23 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             },
                             Err(e) => log::error!("new_session: {e}"),
                         },
-                        Cmd::Open { id } => {
+                        Cmd::Open { id, child } => {
                             if id.is_empty() {
                                 continue;
                             }
-                            log::info!("open session: {id}");
+                            log::info!("open session: {id} (child: {child})");
                             current_session = Some(id.to_string());
-                            persist_last_session(Some(id.as_str()));
+                            // The status first: QML reads a busy-to-idle change
+                            // under one id as that session's run finishing.
+                            sync_status_from_fsm(&dispatcher, &status, current_session.as_deref()).await;
+                            // Before the history: QML takes a tapped row to
+                            // belong to the session this id names.
+                            set_current_session(&current_session_shared, &current_session);
+                            shown_child = *child;
+                            if !child {
+                                persist_last_session(Some(id.as_str()));
+                            }
                             parts.clear();
-                            assistant_messages.clear();
                             compaction_messages.clear();
                             reasonings.clear();
                             reasoning_order.clear();
@@ -808,10 +838,25 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 *g = false;
                             }
                             clear_tools(&dispatcher, &tools).await;
-                            load_history(&client, id, &worker_pending, &dispatcher).await;
-                            ensure_session_model(&client, id, &dispatcher).await;
+                            // The clear also drops lines of the session shown
+                            // before that are still on their way to QML: a
+                            // reconnect reloads the session under a subagent's
+                            // page just before QML opens the page's session
+                            // again.
+                            ended_in_history =
+                                load_history(&client, id, &worker_pending, &dispatcher, true).await;
+                            show_running_blocks(
+                                running_blocks.of(id),
+                                &ended_in_history,
+                                &mut text_live,
+                                &mut reasonings,
+                                &mut live_reasoned_ids,
+                                &worker_pending,
+                            );
+                            if !child {
+                                ensure_session_model(&client, id, &dispatcher).await;
+                            }
                             refresh_sessions(&client, &sessions, &dispatcher).await;
-                            set_current_session(&current_session_shared, &current_session);
                             // The token belongs to the session now on screen:
                             // show ITS turn state (it may still be working in
                             // the background) rather than a guessed idle.
@@ -826,10 +871,10 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 Ok(sess) => match sess["id"].as_str() {
                                     Some(new_id) => {
                                         log::info!("fork {id} -> {new_id}");
+                                        shown_child = false;
                                         current_session = Some(new_id.to_string());
                                         persist_last_session(Some(new_id));
                                         parts.clear();
-                                        assistant_messages.clear();
                                         compaction_messages.clear();
                                         reasonings.clear();
                                         reasoning_order.clear();
@@ -844,7 +889,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                             *g = false;
                                         }
                                         clear_tools(&dispatcher, &tools).await;
-                                        load_history(&client, new_id, &worker_pending, &dispatcher).await;
+                                        ended_in_history = load_history(&client, new_id, &worker_pending, &dispatcher, false).await;
                                         ensure_session_model(&client, new_id, &dispatcher).await;
                                         refresh_sessions(&client, &sessions, &dispatcher).await;
                                         set_current_session(&current_session_shared, &current_session);
@@ -869,7 +914,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             match client.revert_session(id, message).await {
                                 Ok(()) => {
                                     parts.clear();
-                                    assistant_messages.clear();
                                     compaction_messages.clear();
                                     reasonings.clear();
                                     reasoning_order.clear();
@@ -878,7 +922,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     spoken_parts.clear();
                                     last_answer_push = 0;
                                     clear_tools(&dispatcher, &tools).await;
-                                    load_history(&client, id, &worker_pending, &dispatcher).await;
+                                    ended_in_history = load_history(&client, id, &worker_pending, &dispatcher, false).await;
                                     set_server_status(&status, &markers::ServerConnectionStatus::Idle);
                                     refresh_todo(&client, id, &todos).await;
                                 }
@@ -897,7 +941,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             match client.unrevert_session(id).await {
                                 Ok(()) => {
                                     parts.clear();
-                                    assistant_messages.clear();
                                     compaction_messages.clear();
                                     reasonings.clear();
                                     reasoning_order.clear();
@@ -906,7 +949,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     spoken_parts.clear();
                                     last_answer_push = 0;
                                     clear_tools(&dispatcher, &tools).await;
-                                    load_history(&client, id, &worker_pending, &dispatcher).await;
+                                    ended_in_history = load_history(&client, id, &worker_pending, &dispatcher, false).await;
                                     set_server_status(&status, &markers::ServerConnectionStatus::Idle);
                                 }
                                 Err(e) => log::error!("unrevert_session: {e}"),
@@ -1301,7 +1344,6 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                         current_session = Some(id.to_string());
                                         persist_last_session(Some(id));
                                         parts.clear();
-                                        assistant_messages.clear();
                                         compaction_messages.clear();
                                         reasonings.clear();
                                         reasoning_order.clear();
@@ -1480,6 +1522,14 @@ pub async fn run_stream<A: api::OpenCodeApi>(
 
                 for prompt in worker_prompts.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
                     log::info!("QML prompt: {:?} ({} attachment(s))", prompt.text, prompt.files.len());
+                    if shown_child {
+                        log::error!("prompt refused: the shown session is a subagent's");
+                        if let Ok(mut q) = worker_pending.lock() {
+                            q.push(svc_line(now_ms(), i18n::K_PROMPT_ERROR, &["a subagent's session is read-only".to_string()]));
+                            q.push(format!("{RESTORE_DRAFT_TAG}{}", prompt.text));
+                        }
+                        continue;
+                    }
                     // A send can land mid-turn: remember whether a run was
                     // already going, so a failed send does not end it on screen.
                     let was_running = match current_session.as_deref() {
@@ -1914,21 +1964,44 @@ fn refresh_sounds(sounds: &Arc<std::sync::Mutex<String>>) {
     }
 }
 
+/// A tool call the history stores as still running: its events go on after
+/// the history is shown, and update its row only if the call is known.
+struct RunningCall {
+    id: String,
+    name: String,
+    state: ToolState,
+    /// Empty when no subagent session is known.
+    child_session: String,
+}
+
+/// A v2 history rendered for the chat.
+struct HistoryV2 {
+    lines: Vec<String>,
+    /// The *most recent* assistant model seen in the history (`(providerID,
+    /// modelID)`), which the caller stores so the sessions/picker list can
+    /// show a model for a session the server never told us about (v2
+    /// session GET/list carry no `model`).
+    model: Option<(String, String)>,
+    running_calls: Vec<RunningCall>,
+    /// The keys of the answer and reasoning blocks it holds as ended.
+    ended_blocks: std::collections::HashSet<String>,
+}
+
 /// Render a v2 `MessageInfo[]` history (`GET /api/session/{id}/message`) into
 /// the same feed lines the v1 `load_history` path emits: user bubbles, `[[think]]`
 /// reasoning bubbles, answer text, inline tool rows and compaction notices.
 /// `revert_id` hides the reverted tail (id >= boundary) exactly as in v1.
 ///
-/// Returns the feed lines plus the *most recent* assistant model seen in the
-/// history (`(providerID, modelID)`), which the caller stores so the
-/// sessions/picker list can show a model for a session the server never told us
-/// about (v2 session GET/list carry no `model`).
+/// `subagent_sessions`: the session each of its subagent calls was seen to
+/// start live, for a call the history stores while it still runs (without one).
 fn history_lines_v2(
     arr: &[serde_json::Value],
     revert_id: Option<&str>,
-) -> (Vec<String>, Option<(String, String)>) {
+    subagent_sessions: &std::collections::HashMap<String, String>,
+) -> HistoryV2 {
     use opencode_client::types::v2::message::{
-        CompactionStatus, Content, MessageBody, MessageInfo,
+        subagent_session, CompactionStatus, Content, MessageBody, MessageInfo,
+        ToolState as V2ToolState,
     };
     let mut msgs: Vec<MessageInfo> = Vec::new();
     for raw in arr {
@@ -1941,6 +2014,8 @@ fn history_lines_v2(
 
     let mut lines: Vec<String> = Vec::new();
     let mut last_model: Option<(String, String)> = None;
+    let mut running_calls: Vec<RunningCall> = Vec::new();
+    let mut ended_blocks: std::collections::HashSet<String> = Default::default();
     for m in &msgs {
         // Hide the reverted tail (mirror SessionRevert.cleanup boundaries).
         if let Some(r) = revert_id {
@@ -1966,22 +2041,63 @@ fn history_lines_v2(
                 let mut reasoning = String::new();
                 let mut text = String::new();
                 let mut tool_lines: Vec<String> = Vec::new();
+                // The server numbers a message's text and reasoning blocks
+                // apart, in start order, and stores a block empty until it
+                // ends (`message-updater.ts`).
+                let (mut text_ordinal, mut reasoning_ordinal) = (0, 0);
                 for c in &a.content {
                     match c {
-                        Content::Text { text: t } => text.push_str(t),
+                        Content::Text { text: t } => {
+                            if !t.is_empty() {
+                                ended_blocks.insert(v2_text_key(&m.id, text_ordinal));
+                            }
+                            text_ordinal += 1;
+                            text.push_str(t);
+                        }
                         Content::Reasoning { text: t, time } => {
                             let _ = time;
+                            if !t.is_empty() {
+                                ended_blocks.insert(v2_reasoning_key(&m.id, reasoning_ordinal));
+                            }
+                            reasoning_ordinal += 1;
                             reasoning.push_str(t);
                         }
                         Content::Tool { id, name, state, .. } => {
                             if !id.is_empty() {
+                                let child_session = subagent_session(name, state.metadata())
+                                    .or_else(|| {
+                                        if name == v2keys::SUBAGENT_TOOL {
+                                            subagent_sessions.get(id.as_str()).map(String::as_str)
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .unwrap_or("");
                                 tool_lines.push(proto_tool_line(
                                     created,
                                     id,
                                     name,
                                     state.ui_status(),
                                     &state.description(),
+                                    child_session,
                                 ));
+                                let live = match state {
+                                    V2ToolState::Streaming { .. } => {
+                                        Some(ToolState::Pending { input: state.input() })
+                                    }
+                                    V2ToolState::Running { .. } => {
+                                        Some(ToolState::Running { input: state.input() })
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(live) = live {
+                                    running_calls.push(RunningCall {
+                                        id: id.clone(),
+                                        name: name.clone(),
+                                        state: live,
+                                        child_session: child_session.to_string(),
+                                    });
+                                }
                             }
                         }
                         Content::Unknown => log::warn!(
@@ -2037,16 +2153,57 @@ fn history_lines_v2(
             _ => {}
         }
     }
-    (lines, last_model)
+    HistoryV2 { lines, model: last_model, running_calls, ended_blocks }
+}
+
+/// Show an opened session's running blocks after its history, which holds
+/// only ended blocks. Each becomes the live line its next delta grows and
+/// its end replaces, as if the block had streamed since the open.
+fn show_running_blocks(
+    blocks: &[event::running_blocks::RunningBlock],
+    ended_in_history: &std::collections::HashSet<String>,
+    text_live: &mut std::collections::HashMap<String, String>,
+    reasonings: &mut std::collections::HashMap<String, String>,
+    live_reasoned_ids: &mut std::collections::HashSet<String>,
+    pending: &Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    use event::running_blocks::BlockKind;
+    // A block that ended during the history's fetch is in it already.
+    for b in blocks.iter().filter(|b| !ended_in_history.contains(&b.key)) {
+        let tag = match b.kind {
+            BlockKind::Answer => {
+                text_live.insert(b.key.clone(), b.text.clone());
+                ANSWER_LIVE_TAG
+            }
+            BlockKind::Reasoning => {
+                reasonings.insert(b.key.clone(), b.text.clone());
+                live_reasoned_ids.insert(b.key.clone());
+                THINK_LIVE_TAG
+            }
+        };
+        if b.text.trim().is_empty() {
+            continue;
+        }
+        if let Ok(mut q) = pending.lock() {
+            q.push(proto_live_line(now_ms(), tag, b.text.trim_end(), &b.key));
+        }
+    }
 }
 
 /// Load session history (info/parts pairs) and push strings to QML queue.
+/// Returns the keys of the answer and reasoning blocks a v2 history holds
+/// as ended.
+///
+/// `clear_feed` puts `[[clearfeed]]` in front of the history, under the same
+/// lock: QML drains both in one poll, so the chat it replaces never shows
+/// empty while the history is fetched. A failed fetch still clears it.
 async fn load_history(
     client: &impl api::OpenCodeApi,
     session_id: &str,
     pending: &Arc<std::sync::Mutex<Vec<String>>>,
     dispatcher: &event::dispatcher::SharedState,
-) {
+    clear_feed: bool,
+) -> std::collections::HashSet<String> {
     // Revert boundary: messages with `id >= revert.messageID` are hidden. The
     // server does not flag them — it only records the boundary on the session
     // (SessionRevert.cleanup deletes the tail later, on the next prompt), so the
@@ -2078,22 +2235,31 @@ async fn load_history(
                 .map(|e| e.get(keys::INFO).is_none() && e.get(keys::TYPE).is_some())
                 .unwrap_or(false);
             if is_v2 {
-                let (lines, model) = history_lines_v2(&arr, revert_id.as_deref());
+                let known = dispatcher.lock().await.subagent_sessions.get(session_id).cloned().unwrap_or_default();
+                let HistoryV2 { lines, model, running_calls, ended_blocks } =
+                    history_lines_v2(&arr, revert_id.as_deref(), &known);
                 log::info!("история сессии {session_id} (v2): {} строк", lines.len());
+                let mut st = dispatcher.lock().await;
                 // Remember the model the history reveals (the source of truth on
                 // v2, where session GET/list carry none) so the picker checkmark
                 // works for a session whose model we never saw selected live.
                 if let Some(m) = model {
-                    dispatcher
-                        .lock()
-                        .await
-                        .session_models
-                        .insert(session_id.to_string(), m);
+                    st.session_models.insert(session_id.to_string(), m);
                 }
+                for c in running_calls {
+                    st.tools.upsert(c.id.clone(), c.name, c.state);
+                    if !c.child_session.is_empty() {
+                        st.tools.set_child_session(&c.id, &c.child_session);
+                    }
+                }
+                drop(st);
                 if let Ok(mut q) = pending.lock() {
+                    if clear_feed {
+                        q.push(CLEAR_FEED_TAG.to_string());
+                    }
                     q.extend(lines);
                 }
-                return;
+                return ended_blocks;
             }
             let mut items: Vec<&serde_json::Value> =
                 v.as_array().map(|a| a.iter().collect()).unwrap_or_default();
@@ -2157,6 +2323,7 @@ async fn load_history(
                                         tool,
                                         st.ui_status(),
                                         &st.description(),
+                                        "",
                                     )),
                                     Ok(_) => log::warn!(
                                         "history: tool part without callID is not implemented (skipped)"
@@ -2208,11 +2375,22 @@ async fn load_history(
             }
             log::info!("история сессии {session_id}: {} строк", lines.len());
             if let Ok(mut q) = pending.lock() {
+                if clear_feed {
+                    q.push(CLEAR_FEED_TAG.to_string());
+                }
                 q.extend(lines);
             }
         }
-        Err(e) => log::error!("session_messages: {e}"),
+        Err(e) => {
+            log::error!("session_messages: {e}");
+            if clear_feed {
+                if let Ok(mut q) = pending.lock() {
+                    q.push(CLEAR_FEED_TAG.to_string());
+                }
+            }
+        }
     }
+    Default::default()
 }
 
 /// Thread-safely set server connection status for QML (no Qt signals).
@@ -2318,7 +2496,7 @@ async fn resume_last_session(
     todos: &Arc<std::sync::Mutex<String>>,
     dispatcher: &event::dispatcher::SharedState,
     sessions: &Arc<std::sync::Mutex<String>>,
-) {
+) -> std::collections::HashSet<String> {
     let last: Option<String> = last_session_path()
         .and_then(|path| std::fs::read_to_string(&path).ok())
         .map(|s| s.trim().to_string())
@@ -2359,12 +2537,12 @@ async fn resume_last_session(
                 }
                 None => {
                     log::error!("new: в ответе нет session.id");
-                    return;
+                    return Default::default();
                 }
             },
             Err(e) => {
                 log::error!("create_session: {e}");
-                return;
+                return Default::default();
             }
         },
     };
@@ -2373,12 +2551,13 @@ async fn resume_last_session(
     *current_session = Some(sid.clone());
     persist_last_session(Some(&sid));
     set_current_session(current_session_shared, &*current_session);
-    load_history(client, &sid, pending, dispatcher).await;
+    let ended_blocks = load_history(client, &sid, pending, dispatcher, false).await;
     ensure_session_model(client, &sid, dispatcher).await;
     // History may have revealed the session's model (v2): republish the list so
     // the sessions/picker show it right away.
     refresh_sessions(client, sessions, dispatcher).await;
     refresh_todo(client, &sid, todos).await;
+    ended_blocks
 }
 
 /// Make sure `session_id` has a model bound, so the picker has something to

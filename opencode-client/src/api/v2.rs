@@ -25,7 +25,7 @@ use crate::types::v2::{Delivery, EventEnvelope, InboxItem};
 use crate::types::v2::keys as k;
 
 use super::api::{InboxUpdate, OpenCodeApi, PromptOptions};
-use super::wire::{self, active_credential_providers, fold_models_into_providers, inbox_update_outcome, inbox_url, interrupt_url, parse_form_list, parse_inbox_list, parse_permission_list, parse_saved_permission_list, prompt_body, urlencode};
+use super::wire::{self, active_credential_providers, fold_models_into_providers, inbox_update_outcome, inbox_url, interrupt_url, parse_form_list, parse_inbox_list, parse_permission_list, parse_saved_permission_list, prompt_body, sessions_url, urlencode};
 
 /// v2 protocol adapter. Cheap to clone (shared `reqwest` pool), so a
 /// background task can hold a copy.
@@ -164,10 +164,7 @@ impl OpenCodeApi for V2Adapter {
     /// the array, so expose the plain array in place of the envelope.
     fn list_sessions(&self) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
         async move {
-            let url = match &self.directory {
-                Some(d) => format!("{}/api/session?directory={}", self.base, urlencode(d)),
-                None => format!("{}/api/session", self.base),
-            };
+            let url = sessions_url(&self.base, self.directory.as_deref());
             let resp = self
                 .authed(self.http.get(&url))
                 .send()

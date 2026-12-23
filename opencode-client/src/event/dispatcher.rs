@@ -35,8 +35,6 @@ pub struct StreamState<'a> {
     pub pending: &'a std::sync::Mutex<Vec<String>>,
     /// Status token shown by QML (`idle`/`busy`/`error`/…).
     pub status: &'a std::sync::Mutex<String>,
-    /// IDs of assistant messages — only their text parts feed the answer.
-    pub assistant_messages: &'a mut HashSet<String>,
     /// IDs of `mode:"compaction"` assistant messages — the summary of the
     /// compressed history. Their text streams into the transcript exactly like
     /// a normal answer (mirrors the TUI's growing compaction bubble); the
@@ -76,6 +74,11 @@ pub struct StreamState<'a> {
     /// Set when the server may have changed the inbox without telling us (a
     /// revert commit deletes inbox rows silently): the caller re-reads it.
     pub inbox_stale: &'a mut bool,
+    /// Every session's running blocks, the shown one's included, so a
+    /// session opened mid-block shows the block from its start.
+    pub running_blocks: &'a mut super::running_blocks::RunningBlocks,
+    /// The blocks the chat shows from the history: their events add nothing.
+    pub ended_in_history: &'a HashSet<String>,
 }
 
 // ── v2 event dispatch (`GET /api/event`) ─────────────────────────────────
@@ -205,6 +208,91 @@ pub fn reconcile_active_sessions(state: &mut DispatcherState, active: &serde_jso
     }
 }
 
+/// The events that build a turn in the chat, shown for the shown session only.
+const TURN_CONTENT_EVENTS: &[&str] = {
+    use crate::types::v2::keys as k;
+    &[
+        k::TEXT_STARTED,
+        k::TEXT_DELTA,
+        k::TEXT_ENDED,
+        k::REASONING_STARTED,
+        k::REASONING_DELTA,
+        k::REASONING_ENDED,
+        k::TOOL_INPUT_STARTED,
+        k::TOOL_INPUT_DELTA,
+        k::TOOL_INPUT_ENDED,
+        k::TOOL_CALLED,
+        k::TOOL_PROGRESS,
+        k::TOOL_SUCCESS,
+        k::TOOL_FAILED,
+    ]
+};
+
+/// Keep `running` up to date with any session's block deltas and ends.
+/// A step's or a run's end closes all of its session's blocks, as an abort
+/// or a failure ends them without a block end. A malformed body is
+/// skipped here; its handler in `dispatch_v2` reports it, unless the event
+/// names another session than the shown one.
+fn note_running_block(env: &EventEnvelope, running: &mut super::running_blocks::RunningBlocks) {
+    use super::running_blocks::BlockKind;
+    use crate::types::v2::event as v2;
+    use crate::types::v2::keys as k;
+    match env.kind.as_str() {
+        k::TEXT_DELTA | k::REASONING_DELTA => {
+            let Ok(d) = from_data::<v2::TextDeltaData>(env) else { return };
+            let (kind, key) = if env.kind == k::TEXT_DELTA {
+                (BlockKind::Answer, v2_text_key(&d.assistant_message_id, d.ordinal))
+            } else {
+                (BlockKind::Reasoning, v2_reasoning_key(&d.assistant_message_id, d.ordinal))
+            };
+            running.grow(&d.session_id, kind, &key, &d.delta);
+        }
+        k::TEXT_ENDED | k::REASONING_ENDED => {
+            let Ok(d) = from_data::<v2::TextEndedData>(env) else { return };
+            let key = if env.kind == k::TEXT_ENDED {
+                v2_text_key(&d.assistant_message_id, d.ordinal)
+            } else {
+                v2_reasoning_key(&d.assistant_message_id, d.ordinal)
+            };
+            running.end(&d.session_id, &key);
+        }
+        k::STEP_ENDED
+        | k::STEP_FAILED
+        | k::EXECUTION_SUCCEEDED
+        | k::EXECUTION_INTERRUPTED
+        | k::EXECUTION_FAILED => {
+            if let Some(session) = env.data.get(k::SESSION_ID).and_then(|v| v.as_str()) {
+                running.end_all(session);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Record the child session any session's tool call names in its progress
+/// or end (`data.metadata.sessionID`). The subagent tool names it once, in
+/// a progress event as the subagent starts, which the server does not
+/// store: a parent shown later learns it only here.
+fn note_subagent_session(env: &EventEnvelope, state: &mut DispatcherState) {
+    if !matches!(env.kind.as_str(), k::TOOL_PROGRESS | k::TOOL_SUCCESS | k::TOOL_FAILED) {
+        return;
+    }
+    let field = |key| env.data.get(key).and_then(|v| v.as_str());
+    let child = env
+        .data
+        .get(k::METADATA)
+        .and_then(|m| m.get(k::SESSION_ID))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    if let (Some(session), Some(id), Some(child)) = (field(k::SESSION_ID), field(k::ID), child) {
+        state
+            .subagent_sessions
+            .entry(session.to_string())
+            .or_default()
+            .insert(id.to_string(), child.to_string());
+    }
+}
+
 /// Dispatch a single v2 envelope onto the shared state. Mirrors `dispatch`:
 /// every known type is handled, the rest warn once via `note_unimplemented_v2`.
 pub fn dispatch_v2(
@@ -217,15 +305,23 @@ pub fn dispatch_v2(
     // opencode 2.x emits the plain `session.*` v2 event names, so the raw
     // envelope type is matched directly (no bridge prefix to strip).
     let kind = env.kind.as_str();
+    note_running_block(env, stream.running_blocks);
+    note_subagent_session(env, state);
+    // A turn's answer, reasoning and tools go to the chat of the session they
+    // belong to. Sessions run side by side (a subagent's beside its parent's),
+    // so another session's show up in its own history when it is opened.
+    // An event naming no session goes on to its handler, which reports it.
+    if TURN_CONTENT_EVENTS.contains(&kind) {
+        let session = env.data.get(k::SESSION_ID).and_then(|v| v.as_str());
+        if session.is_some() && session != stream.current_session {
+            return true;
+        }
+    }
     match kind {
         // ── turn lifecycle ────────────────────────────────────────────
         k::STEP_STARTED => {
             match from_data::<v2::StepStartedData>(env) {
                 Ok(d) => {
-                    // A step opens the assistant message: register it so its
-                    // text parts feed the answer (v1 did this at
-                    // `message.updated`).
-                    stream.assistant_messages.insert(d.assistant_message_id.clone());
                     // Auto-compaction runs its summary as a regular step with
                     // no `mode:"compaction"` marker: while the compacting
                     // banner is up, any message that opens IS the summary —
@@ -288,7 +384,6 @@ pub fn dispatch_v2(
         // ── answer text ───────────────────────────────────────────────
         k::TEXT_STARTED => match from_data::<v2::TextStartedData>(env) {
             Ok(d) => {
-                stream.assistant_messages.insert(d.assistant_message_id.clone());
                 // Same defensive compaction guard as STEP_STARTED: a text
                 // block that opens while the banner is up belongs to the
                 // summary — keep it out of auto-TTS.
@@ -365,7 +460,7 @@ pub fn dispatch_v2(
         },
         k::TOOL_PROGRESS => match from_data::<v2::ToolProgressData>(env) {
             Ok(d) => {
-                on_tool_progress_v2(state, &d.id);
+                on_tool_progress_v2(state, stream, &d.id, &env.data);
                 true
             }
             Err(e) => from_data_error(env, &e),
@@ -494,6 +589,9 @@ pub fn dispatch_v2(
             Ok(d) => {
                 if let Some(entry) = state.inbox.delivered(&d.session_id, &d.inbox_id) {
                     match &entry.kind {
+                        // The inbox follows the shown session a moment
+                        // after a switch; the prompt is in its own history.
+                        EntryKind::User { .. } if stream.current_session != Some(d.session_id.as_str()) => {}
                         EntryKind::User { text, files } => {
                             let names: Vec<String> = files.iter().map(|f| file_name(f).to_string()).collect();
                             let ts = if env.created > 0 { env.created } else { crate::i18n::now_ms() };
@@ -694,12 +792,14 @@ fn from_data_error(env: &EventEnvelope, err: &str) -> bool {
 }
 
 /// v2 answer-delta: append to the live answer accumulator keyed by
-/// `(assistantMessageID, ordinal)` and (throttled) mirror it to QML.
+/// `(assistantMessageID, ordinal)` and (throttled) mirror it to QML. Only
+/// the shown session's deltas get here (`TURN_CONTENT_EVENTS`), including
+/// those of a step that started before the session was shown.
 fn on_v2_text_delta(stream: &mut StreamState<'_>, d: &crate::types::v2::event::TextDeltaData) {
-    if !stream.assistant_messages.contains(&d.assistant_message_id) {
+    let key = v2_text_key(&d.assistant_message_id, d.ordinal);
+    if stream.ended_in_history.contains(&key) {
         return;
     }
-    let key = v2_text_key(&d.assistant_message_id, d.ordinal);
     let entry = stream.text_live.entry(key.clone()).or_default();
     entry.push_str(&d.delta);
     if entry.trim().is_empty() {
@@ -719,9 +819,6 @@ fn on_v2_text_delta(stream: &mut StreamState<'_>, d: &crate::types::v2::event::T
 /// the accumulator. The QML-facing final line is emitted by the worker loop
 /// (`TurnState::on_v2_event`), which owns the per-turn text bookkeeping.
 fn on_v2_text_ended(stream: &mut StreamState<'_>, d: &crate::types::v2::event::TextEndedData) {
-    if !stream.assistant_messages.contains(&d.assistant_message_id) {
-        return;
-    }
     let key = v2_text_key(&d.assistant_message_id, d.ordinal);
     if stream.text_live.contains_key(&key) {
         stream.text_live.insert(key, d.text.clone());
@@ -734,6 +831,9 @@ fn on_v2_reasoning_delta(
     d: &crate::types::v2::event::TextDeltaData,
 ) {
     let key = v2_reasoning_key(&d.assistant_message_id, d.ordinal);
+    if stream.ended_in_history.contains(&key) {
+        return;
+    }
     let entry = stream.reasonings.entry(key.clone()).or_default();
     entry.push_str(&d.delta);
     if entry.trim().is_empty() {
@@ -924,9 +1024,10 @@ fn human_session_error_value(error: Option<&serde_json::Value>) -> String {
 
 // v2 tool handlers: same ToolStore transitions as the v1 `on_tool_*`, but the
 // v2 `data` uses `id` (not `callID`) and carries the v1 field-name-independent
-// `input`/`content`/`error` shapes. Each transition (except progress — it
-// fires per output chunk and would spam the feed) also mirrors the new state
+// `input`/`content`/`error` shapes. Each transition also mirrors the new state
 // into QML as a `[[tool]]` line, replace-in-place by callID on the QML side.
+// Progress fires per output chunk and would spam the feed, so it pushes a
+// line only when it first names a subagent's session.
 // v1 fed these rows via `MessagePartUpdated`; the push was lost in the v2 port.
 
 /// Mirror the current ToolStore state of `id` into the QML feed.
@@ -935,6 +1036,7 @@ fn push_tool_line(state: &DispatcherState, stream: &StreamState<'_>, id: &str) {
         return;
     };
     let name = state.tools.name_of(id).unwrap_or("");
+    let child_session = state.tools.child_session_of(id).unwrap_or("");
     if let Ok(mut q) = stream.pending.lock() {
         q.push(crate::markers::proto_tool_line(
             now_ms(),
@@ -942,8 +1044,20 @@ fn push_tool_line(state: &DispatcherState, stream: &StreamState<'_>, id: &str) {
             name,
             st.ui_status(),
             &st.description(),
+            child_session,
         ));
     }
+}
+
+/// Record the child session a subagent call's event names (`data.metadata`).
+/// Returns whether that changed what the call's row shows.
+fn note_child_session(state: &mut DispatcherState, id: &str, data: &serde_json::Value) -> bool {
+    let name = state.tools.name_of(id).unwrap_or("");
+    let Some(session) = crate::types::v2::message::subagent_session(name, data.get(k::METADATA)) else {
+        return false;
+    };
+    let session = session.to_string();
+    state.tools.set_child_session(id, &session)
 }
 
 fn on_tool_input_started_v2(
@@ -1011,12 +1125,23 @@ fn on_tool_called_v2(
     push_tool_line(state, stream, id);
 }
 
-fn on_tool_progress_v2(state: &mut DispatcherState, id: &str) {
+/// Progress fires per output chunk, so it pushes a row only when it names
+/// the subagent's session for the first time: the row can open it then,
+/// while the subagent still works.
+fn on_tool_progress_v2(
+    state: &mut DispatcherState,
+    stream: &StreamState<'_>,
+    id: &str,
+    data: &serde_json::Value,
+) {
     if state.tools.name_of(id).is_none() {
         return;
     }
     let input = state.tools.input_of(id);
     state.tools.set_state(id, ToolState::Running { input });
+    if note_child_session(state, id, data) {
+        push_tool_line(state, stream, id);
+    }
 }
 
 fn on_tool_success_v2(
@@ -1041,6 +1166,7 @@ fn on_tool_success_v2(
             title,
         },
     );
+    note_child_session(state, id, data);
     push_tool_line(state, stream, id);
 }
 
@@ -1056,6 +1182,7 @@ fn on_tool_failed_v2(
         .map(content_to_string)
         .unwrap_or_default();
     state.tools.set_state(id, ToolState::Error { input, error });
+    note_child_session(state, id, data);
     push_tool_line(state, stream, id);
 }
 
@@ -1328,6 +1455,13 @@ pub struct DispatcherState {
     /// can show a current model even before the server list would.
     pub session_models: std::collections::HashMap<String, (String, String)>,
     pub tools: ToolStore,
+    /// The session each subagent call was seen to start, by the call's
+    /// session, then its id (the model provider's, so unique in its session
+    /// only). Kept over session switches: the server stores a running call
+    /// without it, so a history loaded while the subagent works cannot name
+    /// it. Other tools' calls may be in it too; it is read for subagent calls
+    /// only.
+    pub subagent_sessions: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     pub permissions: PermissionQueue,
     pub forms: FormQueue,
     /// Pending input of the shown session.

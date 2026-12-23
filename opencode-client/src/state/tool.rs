@@ -7,6 +7,8 @@ use crate::types::tool::ToolState;
 pub struct ToolEntry {
     pub name: String,
     pub state: ToolState,
+    /// The child session a subagent call runs in, once an event named it.
+    pub child_session: Option<String>,
 }
 
 /// Tool state store: callID -> ToolEntry, plus the order the calls appeared in
@@ -22,7 +24,8 @@ impl ToolStore {
         if !self.states.contains_key(&call_id) {
             self.order.push(call_id.clone());
         }
-        self.states.insert(call_id, ToolEntry { name, state });
+        let child_session = self.states.get(&call_id).and_then(|e| e.child_session.clone());
+        self.states.insert(call_id, ToolEntry { name, state, child_session });
     }
 
     /// Insert a placeholder entry if the call is not known yet (no name/state
@@ -44,6 +47,23 @@ impl ToolStore {
         if let Some(e) = self.states.get_mut(call_id) {
             e.state = state;
         }
+    }
+
+    /// Record the child session an existing call runs in. Returns whether
+    /// that changed what the call shows.
+    pub fn set_child_session(&mut self, call_id: &str, session: &str) -> bool {
+        match self.states.get_mut(call_id) {
+            Some(e) if e.child_session.as_deref() != Some(session) => {
+                e.child_session = Some(session.to_string());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The child session of an existing call, if one is known.
+    pub fn child_session_of(&self, call_id: &str) -> Option<&str> {
+        self.states.get(call_id)?.child_session.as_deref()
     }
 
     /// Name of an existing call (used to build a `Completed` title).
