@@ -132,7 +132,7 @@ fn permission_request_parses() {
     assert_eq!(src.id, "call_1");
 }
 
-/// A form of opencode 2.1.4: the fields are keyed by `key` and labelled
+/// A form of opencode 2.x: the fields are keyed by `key` and labelled
 /// by `title` (NOT `id`/`label` — that was the v1 question model).
 #[test]
 fn form_parses_the_2_0_32_field_union() {
@@ -153,7 +153,7 @@ fn form_parses_the_2_0_32_field_union() {
 /// Strict coverage gate for the v2 event surface.
 ///
 /// The vendored fixture is the *exact* event registry extracted from the
-/// opencode 2.1.4 binary (`scripts/gen-v2-fixtures.sh`). This test asserts
+/// opencode 2.6.7 binary (`scripts/gen-v2-fixtures.sh`). This test asserts
 /// it matches `event::dispatcher::RECOGNISED_V2` as a set, in both
 /// directions:
 ///   - every fixture event is recognised (a new/renamed upstream event
@@ -161,11 +161,11 @@ fn form_parses_the_2_0_32_field_union() {
 ///   - every recognised event is in the fixture (a stale entry we no longer
 ///     need, or a typo, fails too).
 #[test]
-fn every_2_1_4_event_is_recognised() {
+fn every_2_6_7_event_is_recognised() {
     use opencode_client::event::dispatcher::RECOGNISED_V2;
     use std::collections::BTreeSet;
 
-    let fixture: BTreeSet<&str> = include_str!("fixtures/v2-events-2.1.4.txt")
+    let fixture: BTreeSet<&str> = include_str!("fixtures/v2-events-2.6.7.txt")
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
@@ -175,14 +175,14 @@ fn every_2_1_4_event_is_recognised() {
     let unhandled: Vec<&&str> = fixture.difference(&recognised).collect();
     assert!(
         unhandled.is_empty(),
-        "events in the 2.1.4 registry but missing from RECOGNISED_V2 \
+        "events in the 2.6.7 registry but missing from RECOGNISED_V2 \
          (add the constant to types/v2/keys.rs and list it): {unhandled:?}"
     );
 
     let stale: Vec<&&str> = recognised.difference(&fixture).collect();
     assert!(
         stale.is_empty(),
-        "RECOGNISED_V2 lists events not in the 2.1.4 registry \
+        "RECOGNISED_V2 lists events not in the 2.6.7 registry \
          (remove them, or refresh the fixture via scripts/gen-v2-fixtures.sh): {stale:?}"
     );
 }

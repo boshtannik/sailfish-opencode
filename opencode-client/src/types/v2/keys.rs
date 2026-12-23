@@ -4,14 +4,14 @@
 //! string literal, because a typo in a bare `"..."` is invisible to the
 //! compiler while a typo in a `keys::` constant is a compile error. Keep these
 //! in sync with the `serde` attributes in `types/v2/*` and with the live
-//! server (opencode 2.1.4 bundles the exact event names — see
+//! server (opencode 2.6.7 bundles the exact event names — see
 //! `vault/Разведка-v2.md` §10).
 //!
 //! Event-type constants are `&str` so they can be used directly as `match`
 //! patterns in `event::dispatcher::dispatch_v2`.
 //!
-//! Target server: opencode **2.1.4** (the real OpenCode 2; see
-//! `vault/Разведка-v2.md` §10). 2.1.x emits the plain `session.*` event names
+//! Target server: opencode **2.6.7** (the real OpenCode 2; see
+//! `vault/Разведка-v2.md` §10). 2.x emits the plain `session.*` event names
 //! below, with no `session.next.` bridge prefix and no v1 routes.
 
 // ── `EventEnvelope` fields (`vault/Разведка-v2.md` §3) ───────────────────
@@ -208,10 +208,10 @@ pub const FIELD_EXTERNAL: &str = "external";
 pub const COND_EQ: &str = "eq";
 pub const COND_NEQ: &str = "neq";
 
-// ── Full 2.1.4 registry: events we consciously recognise (handled by an arm
+// ── Full 2.6.7 registry: events we consciously recognise (handled by an arm
 // or ignored on purpose). The completeness test
-// (`types::v2::tests::every_2_1_4_event_is_recognised`) asserts that every
-// name in `tests/fixtures/v2-events-2.1.4.txt` is listed in
+// (`types::v2::tests::every_2_6_7_event_is_recognised`) asserts that every
+// name in `tests/fixtures/v2-events-2.6.7.txt` is listed in
 // `event::dispatcher::RECOGNISED_V2`, so a NEW upstream event fails the build
 // instead of silently logging. See `scripts/gen-v2-fixtures.sh`.
 //
@@ -248,7 +248,6 @@ pub const TOOL_INPUT_INCOMPLETE: &str = "tool.input-incomplete";
 pub const TOOL_INPUT_JSON: &str = "tool.input-json";
 pub const TOOL_INTERRUPTED: &str = "tool.interrupted";
 pub const TOOL_RESULT_MISSING: &str = "tool.result-missing";
-pub const TOOL_UNKNOWN: &str = "tool.unknown";
 // Message lifecycle (v1 names; still on the bus)
 pub const MESSAGE_UPDATED: &str = "message.updated";
 pub const MESSAGE_REMOVED: &str = "message.removed";
@@ -258,7 +257,6 @@ pub const MESSAGE_PART_REMOVED: &str = "message.part.removed";
 // Provider diagnostics
 pub const PROVIDER_AUTH: &str = "provider.auth";
 pub const PROVIDER_CONTENT_FILTER: &str = "provider.content-filter";
-pub const PROVIDER_ERROR: &str = "provider.error";
 pub const PROVIDER_NO_ROUTE: &str = "provider.no-route";
 pub const PROVIDER_UNKNOWN: &str = "provider.unknown";
 pub const PROVIDER_UNSUPPORTED_OPERATION: &str = "provider.unsupported-operation";
@@ -333,3 +331,50 @@ pub const UI_MOUSE: &str = "ui.mouse";
 pub const UI_PRESS: &str = "ui.press";
 pub const UI_RESIZE: &str = "ui.resize";
 pub const UI_TYPE: &str = "ui.type";
+
+// Events added to opencode v2 between 2.1.4 and 2.6.7
+pub const ARTIFACT_UPDATED: &str = "artifact.updated";
+pub const ATTACH_CLOSED: &str = "attach.closed";
+pub const ATTACH_STARTED: &str = "attach.started";
+pub const EXPERIMENTAL_JOB_UPDATED: &str = "experimental.job.updated";
+pub const EXPERIMENTAL_MCP_EVENT: &str = "experimental.mcp.event";
+pub const EXPERIMENTAL_MCP_SUBSCRIPTION_CHANGED: &str = "experimental.mcp.subscription.changed";
+pub const EXPERIMENTAL_PUSH_UPDATED: &str = "experimental.push.updated";
+pub const EXPERIMENTAL_SPACE_DELETED: &str = "experimental.space.deleted";
+pub const EXPERIMENTAL_SPACE_RESYNC: &str = "experimental.space.resync";
+pub const EXPERIMENTAL_SPACE_UPDATED: &str = "experimental.space.updated";
+pub const MCP_SKILLS_CHANGED: &str = "mcp.skills.changed";
+pub const NAVIGATE_PATH: &str = "navigate.path";
+pub const OPEN_CONNECTED: &str = "open.connected";
+pub const OPEN_FAILED: &str = "open.failed";
+pub const OPEN_STARTED: &str = "open.started";
+pub const PERMISSIONS_FAILED: &str = "permissions.failed";
+pub const PERSISTENT_PTY_UPDATED: &str = "persistent-pty.updated";
+pub const PROVIDER_INTERNAL: &str = "provider.internal";
+pub const PROVIDER_INVALID_OUTPUT: &str = "provider.invalid-output";
+pub const PROVIDER_INVALID_REQUEST: &str = "provider.invalid-request";
+pub const PROVIDER_QUOTA: &str = "provider.quota";
+pub const PROVIDER_RATE_LIMIT: &str = "provider.rate-limit";
+pub const PROVIDER_TIMEOUT: &str = "provider.timeout";
+pub const PROVIDER_TRANSPORT: &str = "provider.transport";
+pub const READ_SETTLED: &str = "read.settled";
+pub const READ_STARTED: &str = "read.started";
+pub const REQUEST_CANCELLED: &str = "request.cancelled";
+pub const REQUEST_DISPATCH_FAILED: &str = "request.dispatch-failed";
+pub const REQUEST_SETTLED: &str = "request.settled";
+pub const REQUEST_STARTED: &str = "request.started";
+pub const REQUEST_TIMED_OUT: &str = "request.timed-out";
+pub const RESPONSE_FUNCTION_CALL_ARGUMENTS_DELTA: &str = "response.function_call_arguments.delta";
+pub const SESSION_ASSET_ADDED: &str = "session.asset.added";
+pub const SESSION_ASSET_REMOVED: &str = "session.asset.removed";
+pub const SESSION_ASSET_UPDATED: &str = "session.asset.updated";
+pub const SESSION_STEP_FIRST_TOKEN: &str = "session.step.first-token";
+pub const SESSION_TOOL_DURABLE: &str = "session.tool.durable";
+pub const SHELL_SELECT_UPDATED: &str = "shell-select.updated";
+pub const SOCKET_CLOSED: &str = "socket.closed";
+pub const SOCKET_ERRORED: &str = "socket.errored";
+pub const STATE_UPDATED: &str = "state.updated";
+pub const TABS_FOCUS: &str = "tabs.focus";
+pub const TUNNEL_CLOSED: &str = "tunnel.closed";
+pub const WRITE_SETTLED: &str = "write.settled";
+pub const WRITE_STARTED: &str = "write.started";

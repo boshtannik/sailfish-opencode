@@ -1190,9 +1190,9 @@ fn on_tool_failed_v2(
 /// a dedicated arm in `dispatch_v2`, or recognised and deliberately ignored.
 ///
 /// This is the strict-gate source of truth for
-/// `types::v2::tests::every_2_1_4_event_is_recognised`: that test asserts the
+/// `types::v2::tests::every_2_6_7_event_is_recognised`: that test asserts the
 /// set below is *exactly* the event registry of the vendored opencode fixture
-/// (`tests/fixtures/v2-events-2.1.4.txt`). A new upstream event (or a renamed
+/// (`tests/fixtures/v2-events-2.6.7.txt`). A new upstream event (or a renamed
 /// one) makes the test fail, so drift is caught at build time rather than by a
 /// silent `note_unimplemented_v2` warning at runtime.
 ///
@@ -1225,7 +1225,6 @@ pub const RECOGNISED_V2: &[&str] = &[
     k::TOOL_INPUT_JSON,
     k::TOOL_INTERRUPTED,
     k::TOOL_RESULT_MISSING,
-    k::TOOL_UNKNOWN,
     // Compaction (session-scoped + top-level)
     k::COMPACTION_STARTED,
     k::COMPACTION_DELTA,
@@ -1315,7 +1314,6 @@ pub const RECOGNISED_V2: &[&str] = &[
     // Provider diagnostics
     k::PROVIDER_AUTH,
     k::PROVIDER_CONTENT_FILTER,
-    k::PROVIDER_ERROR,
     k::PROVIDER_NO_ROUTE,
     k::PROVIDER_UNKNOWN,
     k::PROVIDER_UNSUPPORTED_OPERATION,
@@ -1373,6 +1371,52 @@ pub const RECOGNISED_V2: &[&str] = &[
     k::UI_PRESS,
     k::UI_RESIZE,
     k::UI_TYPE,
+    // Added in opencode 2.2–2.6 (recognised; no dedicated UI handling yet)
+    k::ARTIFACT_UPDATED,
+    k::ATTACH_CLOSED,
+    k::ATTACH_STARTED,
+    k::EXPERIMENTAL_JOB_UPDATED,
+    k::EXPERIMENTAL_MCP_EVENT,
+    k::EXPERIMENTAL_MCP_SUBSCRIPTION_CHANGED,
+    k::EXPERIMENTAL_PUSH_UPDATED,
+    k::EXPERIMENTAL_SPACE_DELETED,
+    k::EXPERIMENTAL_SPACE_RESYNC,
+    k::EXPERIMENTAL_SPACE_UPDATED,
+    k::MCP_SKILLS_CHANGED,
+    k::NAVIGATE_PATH,
+    k::OPEN_CONNECTED,
+    k::OPEN_FAILED,
+    k::OPEN_STARTED,
+    k::PERMISSIONS_FAILED,
+    k::PERSISTENT_PTY_UPDATED,
+    k::PROVIDER_INTERNAL,
+    k::PROVIDER_INVALID_OUTPUT,
+    k::PROVIDER_INVALID_REQUEST,
+    k::PROVIDER_QUOTA,
+    k::PROVIDER_RATE_LIMIT,
+    k::PROVIDER_TIMEOUT,
+    k::PROVIDER_TRANSPORT,
+    k::READ_SETTLED,
+    k::READ_STARTED,
+    k::REQUEST_CANCELLED,
+    k::REQUEST_DISPATCH_FAILED,
+    k::REQUEST_SETTLED,
+    k::REQUEST_STARTED,
+    k::REQUEST_TIMED_OUT,
+    k::RESPONSE_FUNCTION_CALL_ARGUMENTS_DELTA,
+    k::SESSION_ASSET_ADDED,
+    k::SESSION_ASSET_REMOVED,
+    k::SESSION_ASSET_UPDATED,
+    k::SESSION_STEP_FIRST_TOKEN,
+    k::SESSION_TOOL_DURABLE,
+    k::SHELL_SELECT_UPDATED,
+    k::SOCKET_CLOSED,
+    k::SOCKET_ERRORED,
+    k::STATE_UPDATED,
+    k::TABS_FOCUS,
+    k::TUNNEL_CLOSED,
+    k::WRITE_SETTLED,
+    k::WRITE_STARTED,
 ];
 
 /// Is `kind` an event type this client knows about (handled or intentionally

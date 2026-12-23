@@ -11,7 +11,7 @@
 //!    side authorizes;
 //! 3. `POST …/{attemptID}/complete` persists the credential on the server.
 //!
-//! See `tests/fixtures/openapi-2.1.4.json` (`/api/integration*`) — the live
+//! See `tests/fixtures/openapi-2.6.7.json` (`/api/integration*`) — the live
 //! server answers exactly this shape (verified against `opencode serve` 2.1.4).
 
 use serde::{Deserialize, Deserializer};
