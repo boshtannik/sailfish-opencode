@@ -1,6 +1,6 @@
 Name:       harbour-opencode
 Summary:    Native opencode client for Sailfish OS
-Version:    1.3.1
+Version:    1.4.0
 Release:    1
 Group:      Qt/Qt
 License:    MIT
