@@ -270,6 +270,38 @@ Item {
         }
     }
 
+    // Selected-model warning. Persistent while the session's model is missing
+    // from the catalog or its provider is locked; tapping opens the model picker.
+    Rectangle {
+        id: modelWarningBanner
+        anchors {
+            top: retryBanner.visible ? retryBanner.bottom : header.bottom
+            left: parent.left
+            right: parent.right
+        }
+        height: visible ? modelWarningLabel.height + 2 * Theme.paddingSmall : 0
+        visible: chatPage.appWindow ? chatPage.appWindow.currentModelWarning : false
+        color: Qt.rgba(1.0, 0.45, 0.15, 0.22)
+        border.color: Qt.rgba(1.0, 0.55, 0.2, 0.75)
+        border.width: 1
+        z: 6
+
+        Label {
+            id: modelWarningLabel
+            x: Theme.horizontalPageMargin
+            width: parent.width - 2 * Theme.horizontalPageMargin
+            anchors.verticalCenter: parent.verticalCenter
+            text: chatPage.appWindow ? chatPage.appWindow.currentModelWarningText : ""
+            wrapMode: Text.Wrap
+            color: Theme.primaryColor
+            font.pixelSize: appWindow.fs(Theme.fontSizeSmall)
+        }
+        MouseArea {
+            anchors.fill: parent
+            onClicked: chatPage.appWindow.openModelPicker()
+        }
+    }
+
     // Compaction activity banner. While the shown session is compacted (manual
     // "Compact" or auto on context overflow) the summary streams as a normal
     // growing bubble; this banner marks the operation (spinner + label) until
@@ -277,7 +309,9 @@ Item {
     Rectangle {
         id: compactionBanner
         anchors {
-            top: retryBanner.visible ? retryBanner.bottom : header.bottom
+            top: modelWarningBanner.visible
+                 ? modelWarningBanner.bottom
+                 : (retryBanner.visible ? retryBanner.bottom : header.bottom)
             left: parent.left
             right: parent.right
         }
@@ -311,7 +345,11 @@ Item {
     SilicaListView {
         id: chatList
         anchors {
-            top: compactionBanner.visible ? compactionBanner.bottom : (retryBanner.visible ? retryBanner.bottom : header.bottom)
+            top: compactionBanner.visible
+                 ? compactionBanner.bottom
+                 : (modelWarningBanner.visible
+                    ? modelWarningBanner.bottom
+                    : (retryBanner.visible ? retryBanner.bottom : header.bottom))
             left: parent.left
             right: parent.right
             bottom: pausedStrip.visible ? pausedStrip.top

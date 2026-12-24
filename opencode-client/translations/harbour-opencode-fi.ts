@@ -1141,8 +1141,8 @@ pitkä painallus — poista</translation>
         <translation>Jätä tyhjäksi, niin nimetetään automaattisesti</translation>
     </message>
     <message>
-        <source>%1. Add the provider&apos;s API key in Settings or pick another model.</source>
-        <translation>%1. Lisää palveluntarjoajan API-avain asetuksissa tai valitse toinen malli.</translation>
+        <source>%1. You may need to sign in with the account that offers it or add the provider&apos;s API key in Settings, or pick another model.</source>
+        <translation>%1. Sinun on ehkä kirjauduttava tiliin, joka tarjoaa sen, tai lisättävä palveluntarjoajan API-avain asetuksissa — tai valittava toinen malli.</translation>
     </message>
     <message>
         <source>API key saved for %1</source>
@@ -1379,6 +1379,14 @@ pitkä painallus — poista</translation>
     <message>
         <source>Error code: %1. Please report this code to the developer.</source>
         <translation>Virhekoodi: %1. Ilmoita tämä koodi kehittäjälle.</translation>
+    </message>
+    <message>
+        <source>Account verification complete — signed in to OpenCode</source>
+        <translation>Tilin vahvistus valmis — kirjauduttu OpenCode-tiliin</translation>
+    </message>
+    <message>
+        <source>%1 is unavailable. You may need to sign in with the %2 account that offers it or add its API key in Settings — or choose another model.</source>
+        <translation>%1 ei ole saatavilla. Sinun on ehkä kirjauduttava %2-tiliin, joka tarjoaa sen, tai lisättävä sen API-avain asetuksissa — tai valittava toinen malli.</translation>
     </message>
 </context>
 <context>

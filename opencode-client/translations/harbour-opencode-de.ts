@@ -1141,8 +1141,8 @@ lang drücken — entfernen</translation>
         <translation>Leer lassen, um automatisch zu benennen</translation>
     </message>
     <message>
-        <source>%1. Add the provider&apos;s API key in Settings or pick another model.</source>
-        <translation>%1. Füge den API-Schlüssel des Anbieters in den Einstellungen hinzu oder wähle ein anderes Modell.</translation>
+        <source>%1. You may need to sign in with the account that offers it or add the provider&apos;s API key in Settings, or pick another model.</source>
+        <translation>%1. Möglicherweise müssen Sie sich mit dem Konto anmelden, das es anbietet, oder den API-Schlüssel des Anbieters in den Einstellungen hinzufügen – oder ein anderes Modell wählen.</translation>
     </message>
     <message>
         <source>API key saved for %1</source>
@@ -1379,6 +1379,14 @@ lang drücken — entfernen</translation>
     <message>
         <source>Error code: %1. Please report this code to the developer.</source>
         <translation>Fehlercode: %1. Bitte melden Sie diesen Code dem Entwickler.</translation>
+    </message>
+    <message>
+        <source>Account verification complete — signed in to OpenCode</source>
+        <translation>Kontobestätigung abgeschlossen – bei OpenCode angemeldet</translation>
+    </message>
+    <message>
+        <source>%1 is unavailable. You may need to sign in with the %2 account that offers it or add its API key in Settings — or choose another model.</source>
+        <translation>%1 ist nicht verfügbar. Möglicherweise müssen Sie sich mit dem %2-Konto anmelden, das es anbietet, oder den API-Schlüssel des Anbieters in den Einstellungen hinzufügen – oder ein anderes Modell wählen.</translation>
     </message>
 </context>
 <context>

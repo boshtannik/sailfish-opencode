@@ -1123,8 +1123,8 @@ long press — remove</source>
         <translation>API-ключ отклонён: %1. Введите действующий ключ в настройках, чтобы открыть эти модели.</translation>
     </message>
     <message>
-        <source>%1. Add the provider&apos;s API key in Settings or pick another model.</source>
-        <translation>%1. Добавьте API-ключ провайдера в настройках или выберите другую модель.</translation>
+        <source>%1. You may need to sign in with the account that offers it or add the provider&apos;s API key in Settings, or pick another model.</source>
+        <translation>%1. Возможно, нужно войти в аккаунт, который предлагает эту модель, или добавить API-ключ провайдера в настройках — либо выберите другую модель.</translation>
     </message>
     <message>
         <source>OpenCode sign-in failed: %1</source>
@@ -1381,6 +1381,14 @@ long press — remove</source>
     <message>
         <source>Error code: %1. Please report this code to the developer.</source>
         <translation>Код ошибки: %1. Пожалуйста, сообщите этот код разработчику.</translation>
+    </message>
+    <message>
+        <source>Account verification complete — signed in to OpenCode</source>
+        <translation>Проверка аккаунта завершена — выполнен вход в OpenCode</translation>
+    </message>
+    <message>
+        <source>%1 is unavailable. You may need to sign in with the %2 account that offers it or add its API key in Settings — or choose another model.</source>
+        <translation>%1 недоступна. Возможно, нужно войти в аккаунт %2, который её предоставляет, или добавить его API-ключ в настройках — либо выбрать другую модель.</translation>
     </message>
 </context>
 <context>

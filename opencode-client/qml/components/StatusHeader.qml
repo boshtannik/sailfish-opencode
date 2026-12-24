@@ -59,11 +59,16 @@ Item {
             verticalCenter: parent.verticalCenter
         }
         text: statusHeader.title !== "" ? statusHeader.title
-                                        : (appWindow ? appWindow.currentModelText + "  ▾" : "")
+                                        : (appWindow
+                                           ? (appWindow.currentModelWarning ? "⚠ " : "")
+                                             + appWindow.currentModelText + "  ▾"
+                                           : "")
         // The title is written by the model (a subagent's task): never markup.
         textFormat: Text.PlainText
         truncationMode: TruncationMode.Fade
-        color: modelButton.highlighted ? Theme.highlightColor : Theme.primaryColor
+        color: (appWindow && appWindow.currentModelWarning)
+               ? "#ffb74d"
+               : (modelButton.highlighted ? Theme.highlightColor : Theme.primaryColor)
         font.pixelSize: appWindow ? appWindow.fs(Theme.fontSizeSmall) : Theme.fontSizeSmall
     }
     Label {

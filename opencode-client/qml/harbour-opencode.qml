@@ -69,6 +69,9 @@ ApplicationWindow {
     property var sessions: []
     property var todos: []
     property var models: []
+    // True once the worker has delivered at least one model catalog snapshot
+    // (the bridge starts with an empty string, which is not a loaded catalog).
+    property bool modelsLoaded: false
     property string currentSessionId: ""
     // True while the session tail is reverted (worker control line [[reverted]]1):
     // shows the "Restore reverted messages" banner above the input.
@@ -698,6 +701,59 @@ ApplicationWindow {
         }
     }
 
+    // Prominent confirmation banner used for account verification and other
+    // important one-shot successes. Separate from the small copy toast: this
+    // one is wider, wraps, and stays up long enough to be noticed.
+    Rectangle {
+        id: noticeBanner
+        visible: false
+        z: 60
+        property string bannerText: ""
+        anchors {
+            left: parent.left
+            right: parent.right
+            bottom: parent.bottom
+            leftMargin: Theme.horizontalPageMargin
+            rightMargin: Theme.horizontalPageMargin
+            bottomMargin: Theme.itemSizeLarge
+        }
+        height: noticeBannerLabel.height + 2 * Theme.paddingMedium
+        radius: Theme.paddingMedium
+        color: Qt.rgba(0.05, 0.25, 0.12, 0.96)
+        border.color: "#4caf50"
+        border.width: 1
+        Label {
+            id: noticeBannerLabel
+            anchors {
+                left: parent.left
+                right: parent.right
+                leftMargin: Theme.paddingLarge
+                rightMargin: Theme.paddingLarge
+                verticalCenter: parent.verticalCenter
+            }
+            text: noticeBanner.bannerText
+            color: Theme.primaryColor
+            font.pixelSize: app.fs(Theme.fontSizeMedium)
+            font.bold: true
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
+        }
+        Timer {
+            id: noticeBannerTimer
+            interval: 6000
+            repeat: false
+            onTriggered: noticeBanner.visible = false
+        }
+    }
+    function showNoticeBanner(text, durationMs) {
+        if (text === undefined || text === null || text === "")
+            return
+        noticeBanner.bannerText = text
+        noticeBanner.visible = true
+        noticeBannerTimer.interval = (durationMs && durationMs > 0) ? durationMs : 6000
+        noticeBannerTimer.restart()
+    }
+
     // Copy `text` to the system clipboard and flash a confirmation banner.
     function copyText(text) {
         if (text === undefined || text === "")
@@ -1093,6 +1149,7 @@ ApplicationWindow {
         if (app.pollChanged("models", md)) {
             try {
                 app.models = JSON.parse(md)
+                app.modelsLoaded = true
             } catch (e) {
                 console.log("models parse error: " + e)
             }
@@ -1244,6 +1301,7 @@ ApplicationWindow {
         if (app.pollChanged("login", lj)) {
             try {
                 var lo = JSON.parse(lj)
+                var prevLoginState = app.consoleLogin ? app.consoleLogin.state : "idle"
                 app.consoleLogin = lo
                 // Open the verification page automatically, exactly once per URL.
                 if (lo.state === "waiting" && lo.url !== ""
@@ -1253,6 +1311,16 @@ ApplicationWindow {
                 }
                 if (lo.state !== "waiting")
                     app.consoleLoginOpenedUrl = ""
+                // Verification finished in the browser: show a prominent
+                // in-app banner + system notification, not only a small line
+                // in Settings or a chat bubble that may be off-screen.
+                if (lo.state === "success" && prevLoginState !== "success") {
+                    var verifiedText = qsTr("Account verification complete — signed in to OpenCode")
+                    if (Qt.application.state === Qt.ApplicationActive)
+                        app.playDing()
+                    app.publishNotification(qsTr("opencode"), verifiedText)
+                    app.showNoticeBanner(verifiedText, 6000)
+                }
             } catch (e) {
                 console.log("console login parse error: " + e)
             }
@@ -1686,7 +1754,9 @@ ApplicationWindow {
     }
 
     // Brand spellings a plain capitalisation gets wrong.
-    readonly property var kProviderTitles: ({ "opencode": "OpenCode", "openai": "OpenAI",
+    readonly property var kProviderTitles: ({ "opencode": "OpenCode",
+                                              "opencode-go": "OpenCode Go",
+                                              "openai": "OpenAI",
                                               "xai": "xAI", "deepseek": "DeepSeek",
                                               "openrouter": "OpenRouter",
                                               "github-copilot": "GitHub Copilot" })
@@ -1738,6 +1808,43 @@ ApplicationWindow {
             return qsTr("No model selected")
         var name = currentModelInfo ? currentModelInfo.modelName : currentSession.modelID
         return name + " · " + app.providerTitle(currentSession.providerID)
+    }
+    // The session's selected model is unusable when the model catalog no longer
+    // lists it (e.g. the provider account is not signed in / has no such model)
+    // or when its provider is locked (missing/rejected API key). Wait for a
+    // loaded catalog and debounce before warning, because the server publishes
+    // its generic catalog before the account catalog has finished loading.
+    readonly property bool currentModelUnavailable: {
+        if (!app.modelsLoaded || !currentSession || !currentSession.modelID)
+            return false
+        var info = app.modelInfo(currentSession.providerID, currentSession.modelID)
+        return !info || info.locked === true
+    }
+    property bool currentModelWarning: false
+    onCurrentModelUnavailableChanged: {
+        if (app.currentModelUnavailable) {
+            modelWarningTimer.restart()
+        } else {
+            modelWarningTimer.stop()
+            app.currentModelWarning = false
+        }
+    }
+    Timer {
+        id: modelWarningTimer
+        interval: 3000
+        repeat: false
+        onTriggered: app.currentModelWarning = app.currentModelUnavailable
+    }
+    readonly property string currentModelWarningText: {
+        if (!currentSession || !currentSession.modelID)
+            return ""
+        var info = app.modelInfo(currentSession.providerID, currentSession.modelID)
+        var name = info ? info.modelName : currentSession.modelID
+        var provider = app.providerTitle(currentSession.providerID)
+        if (!provider)
+            provider = currentSession.providerID
+        return qsTr("%1 is unavailable. You may need to sign in with the %2 account that offers it or add its API key in Settings — or choose another model.")
+               .arg(name).arg(provider)
     }
     property var currentVariants: (currentModelInfo && currentModelInfo.variants)
                                   ? currentModelInfo.variants : []

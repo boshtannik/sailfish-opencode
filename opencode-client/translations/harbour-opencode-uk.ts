@@ -1141,8 +1141,8 @@ long press — remove</source>
         <translation>Залиште порожнім, щоб назвати автоматично</translation>
     </message>
     <message>
-        <source>%1. Add the provider&apos;s API key in Settings or pick another model.</source>
-        <translation>%1. Додайте API-ключ провайдера в налаштуваннях або виберіть іншу модель.</translation>
+        <source>%1. You may need to sign in with the account that offers it or add the provider&apos;s API key in Settings, or pick another model.</source>
+        <translation>%1. Можливо, потрібно увійти в акаунт, який пропонує цю модель, або додати API-ключ провайдера в налаштуваннях — чи виберіть іншу модель.</translation>
     </message>
     <message>
         <source>API key saved for %1</source>
@@ -1379,6 +1379,14 @@ long press — remove</source>
     <message>
         <source>Error code: %1. Please report this code to the developer.</source>
         <translation>Код помилки: %1. Будь ласка, повідомте цей код розробнику.</translation>
+    </message>
+    <message>
+        <source>Account verification complete — signed in to OpenCode</source>
+        <translation>Перевірку акаунта завершено — виконано вхід в OpenCode</translation>
+    </message>
+    <message>
+        <source>%1 is unavailable. You may need to sign in with the %2 account that offers it or add its API key in Settings — or choose another model.</source>
+        <translation>%1 недоступна. Можливо, потрібно увійти в акаунт %2, який її надає, або додати його API-ключ у налаштуваннях — чи вибрати іншу модель.</translation>
     </message>
 </context>
 <context>

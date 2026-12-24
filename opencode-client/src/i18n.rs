@@ -49,7 +49,7 @@ pub const K_PROVIDER_KEY_REJECTED: &str =
     "The API key was rejected: %1. Enter a valid key in Settings to unlock these models.";
 /// A turn failed because the model is not reachable (no key, provider off…).
 pub const K_MODEL_UNAVAILABLE: &str =
-    "%1. Add the provider's API key in Settings or pick another model.";
+    "%1. You may need to sign in with the account that offers it or add the provider's API key in Settings, or pick another model.";
 pub const K_AUTH_SIGNIN_FAILED: &str = "OpenCode sign-in failed: %1";
 /// The open session no longer exists on the server; a fresh one is started
 /// and the prompt / model choice is carried over.
