@@ -273,8 +273,8 @@
     </message>
     <message>
         <location filename="../../i18n/qml-src/pages/GlobalSettingsPage.qml" line="152"/>
-        <source>Sound when agent finishes (ding)</source>
-        <translation>Ton wenn der Agent fertig ist (Ding)</translation>
+        <source>Sound when agent finishes</source>
+        <translation>Ton wenn der Agent fertig ist</translation>
     </message>
     <message>
         <location filename="../../i18n/qml-src/pages/GlobalSettingsPage.qml" line="158"/>
@@ -606,6 +606,30 @@ Sprachantworten zu aktivieren (Einstellungen → Sprachmodelle).</translation>
     <message>
         <source>Queue</source>
         <translation>Einreihen</translation>
+    </message>
+    <message>
+        <source>Not signed in</source>
+        <translation>Nicht angemeldet</translation>
+    </message>
+    <message>
+        <source>Key rejected</source>
+        <translation>Schlüssel abgelehnt</translation>
+    </message>
+    <message>
+        <source>Saved ✓</source>
+        <translation>Gespeichert ✓</translation>
+    </message>
+    <message>
+        <source>Not configured</source>
+        <translation>Nicht eingerichtet</translation>
+    </message>
+    <message>
+        <source>Tap to review or revoke</source>
+        <translation>Tippen zum Anzeigen oder Widerrufen</translation>
+    </message>
+    <message>
+        <source>No always-allowed permissions</source>
+        <translation>Keine dauerhaft erlaubten Berechtigungen</translation>
     </message>
 </context>
 <context>

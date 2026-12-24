@@ -273,8 +273,8 @@
     </message>
     <message>
         <location filename="../../i18n/qml-src/pages/GlobalSettingsPage.qml" line="152"/>
-        <source>Sound when agent finishes (ding)</source>
-        <translation>Звук по завершении агента (динг)</translation>
+        <source>Sound when agent finishes</source>
+        <translation>Звук по завершении агента</translation>
     </message>
     <message>
         <location filename="../../i18n/qml-src/pages/GlobalSettingsPage.qml" line="158"/>
@@ -608,6 +608,30 @@ voice answers (Settings → Voice models).</source>
     <message>
         <source>Queue</source>
         <translation>Очередь</translation>
+    </message>
+    <message>
+        <source>Not signed in</source>
+        <translation>Вход не выполнен</translation>
+    </message>
+    <message>
+        <source>Key rejected</source>
+        <translation>Ключ отклонён</translation>
+    </message>
+    <message>
+        <source>Saved ✓</source>
+        <translation>Сохранено ✓</translation>
+    </message>
+    <message>
+        <source>Not configured</source>
+        <translation>Не настроено</translation>
+    </message>
+    <message>
+        <source>Tap to review or revoke</source>
+        <translation>Нажмите, чтобы просмотреть или отозвать</translation>
+    </message>
+    <message>
+        <source>No always-allowed permissions</source>
+        <translation>Нет постоянно разрешённых действий</translation>
     </message>
 </context>
 <context>

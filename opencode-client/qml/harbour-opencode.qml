@@ -1186,10 +1186,15 @@ ApplicationWindow {
             var snd = bridge.sounds_json()
             if (snd !== "" && snd !== undefined) {
                 try {
-                    app.sounds = JSON.parse(snd)
-                    if (app.sounds.length > 0
-                        && (dingSetting.value === undefined || dingSetting.value === ""))
-                        dingSetting.value = app.sounds[0].path
+                    var sndList = JSON.parse(snd)
+                    app.sounds = sndList
+                    var chosen = false
+                    for (var si = 0; si < sndList.length; si++)
+                        if (sndList[si].path === app.dingSound)
+                            chosen = true
+                    // Migrate an old system-sound path to the bundled set.
+                    if (!chosen && sndList.length > 0)
+                        app.setDingSound(sndList[0].path)
                 } catch (e) {
                     console.log("sounds parse error: " + e)
                 }

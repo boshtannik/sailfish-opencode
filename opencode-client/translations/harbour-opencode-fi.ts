@@ -273,8 +273,8 @@
     </message>
     <message>
         <location filename="../../i18n/qml-src/pages/GlobalSettingsPage.qml" line="152"/>
-        <source>Sound when agent finishes (ding)</source>
-        <translation>Ääni kun agentti valmistuu (ding)</translation>
+        <source>Sound when agent finishes</source>
+        <translation>Ääni kun agentti valmistuu</translation>
     </message>
     <message>
         <location filename="../../i18n/qml-src/pages/GlobalSettingsPage.qml" line="158"/>
@@ -606,6 +606,30 @@ voice answers (Settings → Voice models).</source>
     <message>
         <source>Queue</source>
         <translation>Jonoon</translation>
+    </message>
+    <message>
+        <source>Not signed in</source>
+        <translation>Ei kirjauduttu</translation>
+    </message>
+    <message>
+        <source>Key rejected</source>
+        <translation>Avain hylätty</translation>
+    </message>
+    <message>
+        <source>Saved ✓</source>
+        <translation>Tallennettu ✓</translation>
+    </message>
+    <message>
+        <source>Not configured</source>
+        <translation>Ei määritetty</translation>
+    </message>
+    <message>
+        <source>Tap to review or revoke</source>
+        <translation>Napauta tarkastellaksesi tai peruaksesi</translation>
+    </message>
+    <message>
+        <source>No always-allowed permissions</source>
+        <translation>Ei pysyviä sallittuja käyttöoikeuksia</translation>
     </message>
 </context>
 <context>

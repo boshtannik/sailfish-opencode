@@ -488,7 +488,7 @@ Item {
                         width: parent ? parent.width : Screen.width
 
             TextSwitch {
-                text: qsTr("Sound when agent finishes (ding)")
+                text: qsTr("Sound when agent finishes")
                 checked: appWindow.soundOnFinish
                 onCheckedChanged: appWindow.soundOnFinish = checked
             }
@@ -506,7 +506,7 @@ Item {
                     x: Theme.horizontalPageMargin
                     width: parent.width - 2 * Theme.horizontalPageMargin
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("Sound") + ": " + globalSettingsPage.appWindow.dingSoundName()
+                    text: qsTr("Notification sound") + ": " + globalSettingsPage.appWindow.dingSoundName()
                     truncationMode: TruncationMode.Fade
                     color: parent.highlighted ? Theme.highlightColor : Theme.primaryColor
                 }
@@ -642,50 +642,36 @@ Item {
                 font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
             }
 
-            Label {
+            BackgroundItem {
+                id: savedPermissionsItem
+                width: parent.width
+                contentHeight: Theme.itemSizeMedium
                 visible: appWindow && appWindow.savedPermissions
                          && appWindow.savedPermissions.length > 0
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                text: qsTr("Always allowed rules")
-                color: Theme.secondaryHighlightColor
-                font.pixelSize: appWindow.fs(Theme.fontSizeSmall)
-                topPadding: Theme.paddingMedium
-            }
-
-            Repeater {
-                model: (appWindow && appWindow.savedPermissions) ? appWindow.savedPermissions : []
-                delegate: BackgroundItem {
-                    width: parent ? parent.width : 0
-                    contentHeight: Math.max(savedPermLabel.height + 2 * Theme.paddingSmall, Theme.itemSizeSmall)
-                    onClicked: if (appWindow) appWindow.removeSavedPermission(modelData.id)
-
+                Column {
+                    x: Theme.horizontalPageMargin
+                    width: parent.width - 2 * Theme.horizontalPageMargin
+                    anchors.verticalCenter: parent.verticalCenter
                     Label {
-                        id: savedPermLabel
-                        anchors {
-                            left: parent.left
-                            leftMargin: Theme.horizontalPageMargin
-                            right: revokeHint.left
-                            rightMargin: Theme.paddingSmall
-                            verticalCenter: parent.verticalCenter
-                        }
-                        text: (modelData.action || "") + (modelData.resource ? " / " + modelData.resource : "")
-                        wrapMode: Text.Wrap
-                        color: parent.highlighted ? Theme.highlightColor : Theme.primaryColor
-                        font.pixelSize: appWindow ? appWindow.fs(Theme.fontSizeSmall) : Theme.fontSizeSmall
+                        width: parent.width
+                        text: qsTr("Always allowed rules")
+                              + " (" + (appWindow ? appWindow.savedPermissions.length : 0) + ")"
+                        color: savedPermissionsItem.highlighted
+                               ? Theme.highlightColor : Theme.primaryColor
+                        font.pixelSize: appWindow
+                                        ? appWindow.fs(Theme.fontSizeSmall) : Theme.fontSizeSmall
                     }
                     Label {
-                        id: revokeHint
-                        anchors {
-                            right: parent.right
-                            rightMargin: Theme.horizontalPageMargin
-                            verticalCenter: parent.verticalCenter
-                        }
-                        text: qsTr("Revoke")
-                        color: parent.highlighted ? Theme.highlightColor : Theme.secondaryColor
-                        font.pixelSize: appWindow ? appWindow.fs(Theme.fontSizeExtraSmall) : Theme.fontSizeExtraSmall
+                        width: parent.width
+                        text: qsTr("Tap to review or revoke")
+                        color: Theme.secondaryColor
+                        font.pixelSize: appWindow
+                                        ? appWindow.fs(Theme.fontSizeExtraSmall)
+                                        : Theme.fontSizeExtraSmall
                     }
                 }
+                onClicked: appWindow.pageStack.push(savedPermissionsComponent,
+                                                   { appWindow: appWindow })
             }
 
                     }
@@ -699,159 +685,222 @@ Item {
                     Column {
                         width: parent ? parent.width : Screen.width
 
-            Label {
+            Item { width: 1; height: Theme.paddingSmall }
+
+            Rectangle {
+                id: openCodeCard
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
-                text: qsTr("OpenCode account")
-                color: Theme.secondaryHighlightColor
-                font.pixelSize: appWindow.fs(Theme.fontSizeSmall)
-                topPadding: Theme.paddingSmall
-            }
+                height: openCodeColumn.height + 2 * Theme.paddingLarge
+                radius: Theme.paddingMedium
+                color: Theme.rgba(Theme.highlightBackgroundColor, 0.35)
+                border.width: 1
+                border.color: globalSettingsPage.signedIn
+                              ? Theme.rgba(Theme.highlightColor, 0.55)
+                              : Theme.rgba(Theme.primaryColor, 0.16)
 
+                Column {
+                    id: openCodeColumn
+                    x: Theme.paddingLarge
+                    y: Theme.paddingLarge
+                    width: parent.width - 2 * Theme.paddingLarge
+                    spacing: Theme.paddingMedium
 
-            Label {
-                visible: globalSettingsPage.login.state !== "waiting"
-                         && !globalSettingsPage.signedIn
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                text: qsTr("Sign in to your opencode.ai account. The app shows a code to enter in the browser.")
-                wrapMode: Text.Wrap
-                color: Theme.secondaryColor
-                font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
-            }
+                    Row {
+                        width: parent.width
+                        spacing: Theme.paddingSmall
+                        Label {
+                            width: parent.width - openCodeStatus.width - parent.spacing
+                            text: qsTr("OpenCode account")
+                            color: Theme.primaryColor
+                            font.pixelSize: appWindow.fs(Theme.fontSizeSmall)
+                            font.bold: true
+                            truncationMode: TruncationMode.Fade
+                        }
+                        Label {
+                            id: openCodeStatus
+                            text: globalSettingsPage.signedIn
+                                  ? qsTr("Signed in ✓") : qsTr("Not signed in")
+                            color: globalSettingsPage.signedIn
+                                   ? Theme.highlightColor : Theme.secondaryColor
+                            font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+                        }
+                    }
 
-            Button {
-                visible: globalSettingsPage.login.state !== "waiting"
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: globalSettingsPage.signedIn
-                      ? qsTr("Sign in again")
-                      : qsTr("Sign in with OpenCode")
-                onClicked: globalSettingsPage.appWindow.startConsoleLogin()
-            }
+                    Label {
+                        visible: globalSettingsPage.login.state !== "waiting"
+                                 && !globalSettingsPage.signedIn
+                        width: parent.width
+                        text: qsTr("Sign in to your opencode.ai account. The app shows a code to enter in the browser.")
+                        wrapMode: Text.Wrap
+                        color: Theme.secondaryColor
+                        font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+                    }
 
-            Label {
-                visible: globalSettingsPage.login.state === "waiting"
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                text: qsTr("Enter this code on the opened page:")
-                wrapMode: Text.Wrap
-                color: Theme.secondaryColor
-                font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
-            }
+                    Label {
+                        visible: globalSettingsPage.login.state === "waiting"
+                        width: parent.width
+                        text: qsTr("Enter this code on the opened page:")
+                        wrapMode: Text.Wrap
+                        color: Theme.secondaryColor
+                        font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+                    }
 
-            Label {
-                visible: globalSettingsPage.login.state === "waiting"
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: globalSettingsPage.login.code
-                font.pixelSize: appWindow.fs(Theme.fontSizeExtraLarge)
-                font.bold: true
-                color: Theme.highlightColor
-            }
+                    Label {
+                        visible: globalSettingsPage.login.state === "waiting"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: globalSettingsPage.login.code
+                        font.pixelSize: appWindow.fs(Theme.fontSizeExtraLarge)
+                        font.bold: true
+                        color: Theme.highlightColor
+                    }
 
-            Button {
-                visible: globalSettingsPage.login.state === "waiting"
-                        && globalSettingsPage.login.url !== ""
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: qsTr("Open browser again")
-                onClicked: Qt.openUrlExternally(globalSettingsPage.login.url)
-            }
+                    Row {
+                        visible: globalSettingsPage.login.state === "waiting"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: Theme.paddingMedium
+                        BusyIndicator {
+                            size: BusyIndicatorSize.Small
+                            running: parent.visible
+                        }
+                        Label {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Waiting for authorization…")
+                            color: Theme.secondaryColor
+                            font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+                        }
+                    }
 
-            Row {
-                visible: globalSettingsPage.login.state === "waiting"
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: Theme.paddingMedium
-                BusyIndicator {
-                    size: BusyIndicatorSize.Small
-                    running: parent.visible
-                }
-                Label {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("Waiting for authorization…")
-                    color: Theme.secondaryColor
-                    font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
-                }
-            }
+                    Label {
+                        visible: globalSettingsPage.login.state === "error"
+                        width: parent.width
+                        text: qsTr("Sign-in failed") + (globalSettingsPage.login.message !== ""
+                              ? ": " + globalSettingsPage.login.message : "")
+                        wrapMode: Text.Wrap
+                        color: "#ff8a80"
+                        font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+                    }
 
-            Button {
-                visible: globalSettingsPage.login.state === "waiting"
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: qsTr("Cancel")
-                onClicked: globalSettingsPage.appWindow.cancelConsoleLogin()
-            }
-
-            Label {
-                visible: globalSettingsPage.login.state !== "waiting"
-                         && (globalSettingsPage.signedIn
-                             || globalSettingsPage.login.state === "error")
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                text: globalSettingsPage.signedIn
-                      ? qsTr("Signed in ✓")
-                      : qsTr("Sign-in failed") + (globalSettingsPage.login.message !== ""
-                            ? ": " + globalSettingsPage.login.message : "")
-                wrapMode: Text.Wrap
-                color: globalSettingsPage.signedIn
-                       ? Theme.highlightColor : Theme.secondaryColor
-                font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
-            }
-
-            Label {
-                id: claudeHeader
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                text: qsTr("Claude (Anthropic)")
-                color: Theme.secondaryHighlightColor
-                font.pixelSize: appWindow.fs(Theme.fontSizeSmall)
-                topPadding: Theme.paddingMedium
-            }
-
-
-            Label {
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                text: globalSettingsPage.anthropicKeyRejected
-                      ? qsTr("Anthropic rejected the saved API key, so Claude models are locked. Enter a valid key to unlock them.")
-                      : (globalSettingsPage.anthropicKeySet
-                         ? qsTr("API key saved ✓ Pick a Claude model from the model name at the top of the chat. Enter a new key to replace it.")
-                         : qsTr("Add your Anthropic API key to unlock Claude models. Free OpenCode models work without a key."))
-                wrapMode: Text.Wrap
-                color: globalSettingsPage.anthropicKeyRejected
-                       ? "#ff8a80"
-                       : (globalSettingsPage.anthropicKeySet ? Theme.highlightColor : Theme.secondaryColor)
-                font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
-            }
-
-            // A plain field, not PasswordField: a password-type field makes
-            // keyboards with a password manager (FUTO Keyboard) pop a "save this
-            // login" prompt that asks for the device security code when the
-            // field loses focus. ImhSensitiveData keeps the key out of the
-            // keyboard's learning/suggestions; the field is cleared on save.
-            TextField {
-                id: anthropicKeyField
-                width: parent.width
-                label: qsTr("Anthropic API key")
-                placeholderText: qsTr("Anthropic API key (sk-ant-…)")
-                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                                  | Qt.ImhNoAutoUppercase | Qt.ImhPreferLatin
-                EnterKey.enabled: text.trim().length > 0
-                EnterKey.iconSource: "image://theme/icon-m-enter-accept"
-                EnterKey.onClicked: globalSettingsPage.saveAnthropicKey()
-            }
-
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: Theme.paddingMedium
-                Button {
-                    text: qsTr("Save key")
-                    enabled: anthropicKeyField.text.trim().length > 0
-                    onClicked: globalSettingsPage.saveAnthropicKey()
-                }
-                Button {
-                    text: qsTr("Get a key")
-                    onClicked: Qt.openUrlExternally(
-                                   globalSettingsPage.appWindow.anthropicKeysUrl())
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: Theme.paddingMedium
+                        Button {
+                            visible: globalSettingsPage.login.state !== "waiting"
+                            text: globalSettingsPage.signedIn
+                                  ? qsTr("Sign in again")
+                                  : qsTr("Sign in with OpenCode")
+                            onClicked: globalSettingsPage.appWindow.startConsoleLogin()
+                        }
+                        Button {
+                            visible: globalSettingsPage.login.state === "waiting"
+                            text: qsTr("Open browser again")
+                            onClicked: Qt.openUrlExternally(globalSettingsPage.login.url)
+                        }
+                        Button {
+                            visible: globalSettingsPage.login.state === "waiting"
+                            text: qsTr("Cancel")
+                            onClicked: globalSettingsPage.appWindow.cancelConsoleLogin()
+                        }
+                    }
                 }
             }
+
+            Rectangle {
+                id: claudeCard
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                height: claudeColumn.height + 2 * Theme.paddingLarge
+                radius: Theme.paddingMedium
+                color: Theme.rgba(Theme.highlightBackgroundColor, 0.35)
+                border.width: 1
+                border.color: globalSettingsPage.anthropicKeyRejected
+                              ? Qt.rgba(1.0, 0.45, 0.35, 0.7)
+                              : (globalSettingsPage.anthropicKeySet
+                                 ? Theme.rgba(Theme.highlightColor, 0.55)
+                                 : Theme.rgba(Theme.primaryColor, 0.16))
+
+                Column {
+                    id: claudeColumn
+                    x: Theme.paddingLarge
+                    y: Theme.paddingLarge
+                    width: parent.width - 2 * Theme.paddingLarge
+                    spacing: Theme.paddingMedium
+
+                    Row {
+                        width: parent.width
+                        spacing: Theme.paddingSmall
+                        Label {
+                            id: claudeCardHeader
+                            width: parent.width - claudeStatus.width - parent.spacing
+                            text: qsTr("Claude (Anthropic)")
+                            color: Theme.primaryColor
+                            font.pixelSize: appWindow.fs(Theme.fontSizeSmall)
+                            font.bold: true
+                            truncationMode: TruncationMode.Fade
+                            Component.onCompleted: globalSettingsPage.claudeHeaderRef = claudeCardHeader
+                        }
+                        Label {
+                            id: claudeStatus
+                            text: globalSettingsPage.anthropicKeyRejected
+                                  ? qsTr("Key rejected")
+                                  : (globalSettingsPage.anthropicKeySet
+                                     ? qsTr("Saved ✓") : qsTr("Not configured"))
+                            color: globalSettingsPage.anthropicKeyRejected
+                                   ? "#ff8a80"
+                                   : (globalSettingsPage.anthropicKeySet
+                                      ? Theme.highlightColor : Theme.secondaryColor)
+                            font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+                        }
+                    }
+
+                    Label {
+                        width: parent.width
+                        text: globalSettingsPage.anthropicKeyRejected
+                              ? qsTr("Anthropic rejected the saved API key, so Claude models are locked. Enter a valid key to unlock them.")
+                              : (globalSettingsPage.anthropicKeySet
+                                 ? qsTr("API key saved ✓ Pick a Claude model from the model name at the top of the chat. Enter a new key to replace it.")
+                                 : qsTr("Add your Anthropic API key to unlock Claude models. Free OpenCode models work without a key."))
+                        wrapMode: Text.Wrap
+                        color: globalSettingsPage.anthropicKeyRejected
+                               ? "#ff8a80" : Theme.secondaryColor
+                        font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+                    }
+
+                    // A plain field, not PasswordField: a password-type field makes
+                    // keyboards with a password manager (FUTO Keyboard) pop a "save this
+                    // login" prompt that asks for the device security code when the
+                    // field loses focus. ImhSensitiveData keeps the key out of the
+                    // keyboard's learning/suggestions; the field is cleared on save.
+                    TextField {
+                        id: anthropicKeyField
+                        width: parent.width
+                        label: qsTr("Anthropic API key")
+                        placeholderText: qsTr("Anthropic API key (sk-ant-…)")
+                        inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                                          | Qt.ImhNoAutoUppercase | Qt.ImhPreferLatin
+                        EnterKey.enabled: text.trim().length > 0
+                        EnterKey.iconSource: "image://theme/icon-m-enter-accept"
+                        EnterKey.onClicked: globalSettingsPage.saveAnthropicKey()
+                        Component.onCompleted: globalSettingsPage.anthropicKeyFieldRef = anthropicKeyField
+                    }
+
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: Theme.paddingMedium
+                        Button {
+                            text: qsTr("Save key")
+                            enabled: anthropicKeyField.text.trim().length > 0
+                            onClicked: globalSettingsPage.saveAnthropicKey()
+                        }
+                        Button {
+                            text: qsTr("Get a key")
+                            onClicked: Qt.openUrlExternally(
+                                           globalSettingsPage.appWindow.anthropicKeysUrl())
+                        }
+                    }
+                }
+            }
+            Item { width: 1; height: Theme.paddingSmall }
 
                     }
                 }
@@ -905,6 +954,66 @@ Item {
         }
 
         VerticalScrollDecorator {}
+    }
+
+    Component {
+        id: savedPermissionsComponent
+        Page {
+            id: savedPermissionsPage
+            property var appWindow
+
+            SilicaListView {
+                anchors.fill: parent
+                model: savedPermissionsPage.appWindow
+                       ? savedPermissionsPage.appWindow.savedPermissions : []
+                header: PageHeader {
+                    title: qsTr("Always allowed rules")
+                }
+                delegate: ListItem {
+                    id: permissionRow
+                    contentHeight: Math.max(permLabel.height + 2 * Theme.paddingMedium,
+                                            Theme.itemSizeMedium)
+                    onClicked: {
+                        if (savedPermissionsPage.appWindow)
+                            savedPermissionsPage.appWindow.removeSavedPermission(modelData.id)
+                    }
+                    Label {
+                        id: permLabel
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - x - Theme.horizontalPageMargin
+                               - revokeLabel.width - Theme.paddingMedium
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: (modelData.action || "")
+                              + (modelData.resource ? " / " + modelData.resource : "")
+                        wrapMode: Text.Wrap
+                        color: permissionRow.highlighted
+                               ? Theme.highlightColor : Theme.primaryColor
+                        font.pixelSize: savedPermissionsPage.appWindow
+                                        ? savedPermissionsPage.appWindow.fs(Theme.fontSizeSmall)
+                                        : Theme.fontSizeSmall
+                    }
+                    Label {
+                        id: revokeLabel
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.horizontalPageMargin
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("Revoke")
+                        color: permissionRow.highlighted
+                               ? Theme.highlightColor : Theme.secondaryColor
+                        font.pixelSize: savedPermissionsPage.appWindow
+                                        ? savedPermissionsPage.appWindow.fs(Theme.fontSizeExtraSmall)
+                                        : Theme.fontSizeExtraSmall
+                    }
+                }
+                ViewPlaceholder {
+                    enabled: savedPermissionsPage.appWindow
+                             ? savedPermissionsPage.appWindow.savedPermissions.length === 0
+                             : true
+                    text: qsTr("No always-allowed permissions")
+                }
+                VerticalScrollDecorator {}
+            }
+        }
     }
 
     Component {

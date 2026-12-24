@@ -2260,61 +2260,31 @@ async fn refresh_models(client: &impl api::OpenCodeApi, models: &Arc<std::sync::
     Some(server_models > 0)
 }
 
-/// Scan system sound directories and build JSON `[{name,path}]` for QML selection
-/// (SoundEffect plays only WAV).
+/// Bundled notification sounds installed with the RPM (`assets/sounds/*.wav`).
+/// Exposed as JSON `[{name, path}]` for the QML sound picker.
 fn refresh_sounds(sounds: &Arc<std::sync::Mutex<String>>) {
-    let dirs = [
-        "/usr/share/sounds/jolla-ambient/stereo",
-        "/usr/share/sounds/jolla-ringtones/stereo",
-        "/usr/share/sounds/freedesktop/stereo",
+    let dir = std::env::var("OPENCODE_SOUNDS_DIR")
+        .unwrap_or_else(|_| "/usr/share/harbour-opencode/sounds".to_string());
+    let entries = [
+        ("Select", "select.wav"),
+        ("Good action", "good_action.wav"),
+        ("Bad action", "bad_action.wav"),
+        ("Error", "error.wav"),
+        ("Chime", "chime.wav"),
     ];
-    let mut items: Vec<(String, String)> = Vec::new();
-    for dir in dirs {
-        let mut in_dir: Vec<(String, String)> = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                if !e.path().is_file() {
-                    continue;
-                }
-                let p = e.path();
-                let ext = p
-                    .extension()
-                    .map(|x| x.to_string_lossy().to_lowercase())
-                    .unwrap_or_default();
-                if ext != "wav" {
-                    continue;
-                }
-                let disp = p.display().to_string();
-                let fname = p
-                    .file_name()
-                    .map(|f| f.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let pretty = fname
-                    .trim_end_matches(".wav")
-                    .replace('_', " ")
-                    .replace('-', " ");
-                let pretty = pretty
-                    .chars()
-                    .enumerate()
-                    .map(|(i, c)| {
-                        if i == 0 {
-                            c.to_uppercase().collect::<String>()
-                        } else {
-                            c.to_string()
-                        }
-                    })
-                    .collect::<String>();
-                in_dir.push((pretty, format!("file://{disp}")));
-            }
+    let mut arr: Vec<serde_json::Value> = Vec::new();
+    for (name, file) in entries {
+        let path = std::path::Path::new(&dir).join(file);
+        if path.is_file() {
+            arr.push(serde_json::json!({
+                "name": name,
+                "path": format!("file://{}", path.display()),
+            }));
+        } else {
+            log::warn!("bundled sound missing: {}", path.display());
         }
-        in_dir.sort_by(|a, b| a.0.cmp(&b.0));
-        items.extend(in_dir);
     }
-    let arr: Vec<serde_json::Value> = items
-        .iter()
-        .map(|(n, p)| serde_json::json!({ "name": n, "path": p }))
-        .collect();
-    log::info!("найдено системных звуков: {}", arr.len());
+    log::info!("bundled notification sounds: {}", arr.len());
     if let Ok(mut g) = sounds.lock() {
         *g = serde_json::Value::Array(arr).to_string();
     }

@@ -273,7 +273,7 @@
     </message>
     <message>
         <location filename="../../i18n/qml-src/pages/GlobalSettingsPage.qml" line="152"/>
-        <source>Sound when agent finishes (ding)</source>
+        <source>Sound when agent finishes</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -604,6 +604,30 @@ voice answers (Settings → Voice models).</source>
     </message>
     <message>
         <source>Queue</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Not signed in</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Key rejected</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Saved ✓</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Not configured</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Tap to review or revoke</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>No always-allowed permissions</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
