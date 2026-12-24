@@ -6,7 +6,12 @@ Item {
 
     property var appWindow
 
-    function currentSession() {
+    // Read the session state directly in the binding (guarded while `appWindow`
+    // is still being assigned): the row, title, summary and reasoning level
+    // refresh automatically whenever the session list or current id changes.
+    property var session: {
+        if (!appWindow)
+            return null
         var id = appWindow.currentSessionId
         var list = appWindow.sessions || []
         for (var i = 0; i < list.length; i++) {
@@ -15,9 +20,8 @@ Item {
         }
         return null
     }
-
-    property var session: currentSession()
-    property string sessionId: session ? session.id : appWindow.currentSessionId
+    property string sessionId: session ? session.id
+                                       : (appWindow ? appWindow.currentSessionId : "")
     property string modelLabel: (session && session.modelID)
                                 ? (session.providerID + " / " + session.modelID)
                                 : qsTr("no data")
@@ -70,6 +74,27 @@ Item {
             return "—"
         var t = session.tokens
         return "in " + (t.input || 0) + " / out " + (t.output || 0)
+    }
+
+    // Keep the reasoning combobox in sync when the session's model/variant is
+    // loaded after the page was created, or when the user switches sessions.
+    function syncReasoningCombo() {
+        if (!reasoningCombo || !appWindow)
+            return
+        var choices = appWindow.variantChoices || []
+        var idx = choices.indexOf(appWindow.currentVariant)
+        if (idx < 0)
+            idx = 0
+        if (reasoningCombo.currentIndex !== idx)
+            reasoningCombo.currentIndex = idx
+    }
+    Connections {
+        target: sessionSettingsPage.appWindow
+        onCurrentVariantChanged: sessionSettingsPage.syncReasoningCombo()
+        onCurrentVariantsChanged: sessionSettingsPage.syncReasoningCombo()
+        onCurrentSessionChanged: sessionSettingsPage.syncReasoningCombo()
+        onSessionsChanged: sessionSettingsPage.syncReasoningCombo()
+        onModelsChanged: sessionSettingsPage.syncReasoningCombo()
     }
 
     SilicaFlickable {
@@ -198,26 +223,22 @@ Item {
             ComboBox {
                 id: reasoningCombo
                 width: parent.width
-                visible: appWindow.currentVariants.length > 0
+                visible: appWindow && appWindow.currentVariants.length > 0
                 label: qsTr("Reasoning")
                 description: qsTr("How much the model thinks before it answers")
                 menu: ContextMenu {
                     Repeater {
-                        model: appWindow.variantChoices
+                        model: appWindow ? appWindow.variantChoices : []
                         // Applied on tap only: a refreshed choice list must
                         // never change the level by itself.
                         MenuItem {
-                            text: appWindow.variantLabel(modelData)
-                            onClicked: if (modelData !== appWindow.currentVariant)
+                            text: appWindow ? appWindow.variantLabel(modelData) : ""
+                            onClicked: if (appWindow && modelData !== appWindow.currentVariant)
                                            appWindow.setCurrentVariant(modelData)
                         }
                     }
                 }
-                Binding {
-                    target: reasoningCombo
-                    property: "currentIndex"
-                    value: Math.max(0, appWindow.variantChoices.indexOf(appWindow.currentVariant))
-                }
+                Component.onCompleted: sessionSettingsPage.syncReasoningCombo()
             }
 
             BackgroundItem {
