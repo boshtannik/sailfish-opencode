@@ -60,13 +60,13 @@ Item {
         }
         text: statusHeader.title !== "" ? statusHeader.title
                                         : (appWindow
-                                           ? (appWindow.currentModelWarning ? "⚠ " : "")
+                                           ? (appWindow.currentModelUnavailable ? "⚠ " : "")
                                              + appWindow.currentModelText + "  ▾"
                                            : "")
         // The title is written by the model (a subagent's task): never markup.
         textFormat: Text.PlainText
         truncationMode: TruncationMode.Fade
-        color: (appWindow && appWindow.currentModelWarning)
+        color: (appWindow && appWindow.currentModelUnavailable)
                ? "#ffb74d"
                : (modelButton.highlighted ? Theme.highlightColor : Theme.primaryColor)
         font.pixelSize: appWindow ? appWindow.fs(Theme.fontSizeSmall) : Theme.fontSizeSmall

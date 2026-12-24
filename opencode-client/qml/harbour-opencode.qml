@@ -72,6 +72,12 @@ ApplicationWindow {
     // True once the worker has delivered at least one model catalog snapshot
     // (the bridge starts with an empty string, which is not a loaded catalog).
     property bool modelsLoaded: false
+    // True once the catalog has stopped changing for a settle interval. On
+    // startup/login opencode first serves a generic catalog (all models under
+    // provider "opencode") and only then replaces it with the account catalog
+    // (which has e.g. "opencode-go"). Do not show a model warning during that
+    // transition.
+    property bool modelsSettled: false
     property string currentSessionId: ""
     // True while the session tail is reverted (worker control line [[reverted]]1):
     // shows the "Restore reverted messages" banner above the input.
@@ -810,6 +816,12 @@ ApplicationWindow {
         repeat: true
         onTriggered: app.poll()
     }
+    Timer {
+        id: modelCatalogSettleTimer
+        interval: 3000
+        repeat: false
+        onTriggered: app.modelsSettled = app.modelsLoaded
+    }
 
     // TTS player. The worker (Rust) is the single source of truth for the
     // speech queue, for the "is the user dictating" decision and for
@@ -1150,6 +1162,8 @@ ApplicationWindow {
             try {
                 app.models = JSON.parse(md)
                 app.modelsLoaded = true
+                app.modelsSettled = false
+                modelCatalogSettleTimer.restart()
             } catch (e) {
                 console.log("models parse error: " + e)
             }
@@ -1799,9 +1813,19 @@ ApplicationWindow {
         }
         return null
     }
-    property var currentModelInfo: (currentSession && currentSession.modelID)
-                                   ? app.modelInfo(currentSession.providerID, currentSession.modelID)
-                                   : null
+    // Read `app.models` directly in the binding so the entry refreshes whenever
+    // the catalog is replaced (and the warning can clear on its own).
+    property var currentModelInfo: {
+        if (!currentSession || !currentSession.modelID)
+            return null
+        var list = app.models || []
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].providerID === currentSession.providerID
+                    && list[i].modelID === currentSession.modelID)
+                return list[i]
+        }
+        return null
+    }
     // "Claude Haiku 5.5 · Anthropic".
     property string currentModelText: {
         if (!currentSession || !currentSession.modelID)
@@ -1809,36 +1833,23 @@ ApplicationWindow {
         var name = currentModelInfo ? currentModelInfo.modelName : currentSession.modelID
         return name + " · " + app.providerTitle(currentSession.providerID)
     }
-    // The session's selected model is unusable when the model catalog no longer
-    // lists it (e.g. the provider account is not signed in / has no such model)
-    // or when its provider is locked (missing/rejected API key). Wait for a
-    // loaded catalog and debounce before warning, because the server publishes
-    // its generic catalog before the account catalog has finished loading.
+    // The session's selected model is unusable when the settled model catalog
+    // no longer lists it (e.g. the provider account is not signed in / has no
+    // such model) or when its provider is locked (missing/rejected API key).
+    // `modelsSettled` hides transient generic-catalog snapshots during startup
+    // and login; `currentModelInfo` depends directly on `app.models`, so the
+    // warning clears as soon as the account catalog arrives.
     readonly property bool currentModelUnavailable: {
-        if (!app.modelsLoaded || !currentSession || !currentSession.modelID)
+        if (!app.modelsLoaded || !app.modelsSettled
+                || !currentSession || !currentSession.modelID)
             return false
-        var info = app.modelInfo(currentSession.providerID, currentSession.modelID)
+        var info = currentModelInfo
         return !info || info.locked === true
-    }
-    property bool currentModelWarning: false
-    onCurrentModelUnavailableChanged: {
-        if (app.currentModelUnavailable) {
-            modelWarningTimer.restart()
-        } else {
-            modelWarningTimer.stop()
-            app.currentModelWarning = false
-        }
-    }
-    Timer {
-        id: modelWarningTimer
-        interval: 3000
-        repeat: false
-        onTriggered: app.currentModelWarning = app.currentModelUnavailable
     }
     readonly property string currentModelWarningText: {
         if (!currentSession || !currentSession.modelID)
             return ""
-        var info = app.modelInfo(currentSession.providerID, currentSession.modelID)
+        var info = currentModelInfo
         var name = info ? info.modelName : currentSession.modelID
         var provider = app.providerTitle(currentSession.providerID)
         if (!provider)

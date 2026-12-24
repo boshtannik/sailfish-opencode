@@ -280,7 +280,7 @@ Item {
             right: parent.right
         }
         height: visible ? modelWarningLabel.height + 2 * Theme.paddingSmall : 0
-        visible: chatPage.appWindow ? chatPage.appWindow.currentModelWarning : false
+        visible: chatPage.appWindow ? chatPage.appWindow.currentModelUnavailable : false
         color: Qt.rgba(1.0, 0.45, 0.15, 0.22)
         border.color: Qt.rgba(1.0, 0.55, 0.2, 0.75)
         border.width: 1
@@ -291,7 +291,7 @@ Item {
             x: Theme.horizontalPageMargin
             width: parent.width - 2 * Theme.horizontalPageMargin
             anchors.verticalCenter: parent.verticalCenter
-            text: chatPage.appWindow ? chatPage.appWindow.currentModelWarningText : ""
+            text: chatPage.appWindow ? chatPage.appWindow.currentModelUnavailableText : ""
             wrapMode: Text.Wrap
             color: Theme.primaryColor
             font.pixelSize: appWindow.fs(Theme.fontSizeSmall)
