@@ -11,6 +11,7 @@ use futures_util::StreamExt;
 use opencode_client::api;
 use opencode_client::cmd::Cmd;
 use opencode_client::event;
+use opencode_client::error_codes as ec;
 use opencode_client::i18n::{self, err_line, now_ms, svc_line};
 use opencode_client::markers::{self, *};
 use opencode_client::settings::Settings;
@@ -821,7 +822,17 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                                     .session_models
                                                     .insert(id.to_string(), (provider, model));
                                             }
-                                            Err(e) => log::error!("set_model (new session): {e}"),
+                                            Err(e) => {
+                                                log::error!("set_model (new session): {e}");
+                                                if let Ok(mut q) = worker_pending.lock() {
+                                                    q.push(err_line(
+                                                        now_ms(),
+                                                        ec::E_MODEL_SWITCH_FAILED,
+                                                        i18n::K_MODEL_SWITCH_FAILED,
+                                                        &[e],
+                                                    ));
+                                                }
+                                            }
                                         }
                                     }
                                     refresh_sessions(&client, &sessions, &dispatcher).await;
@@ -835,9 +846,30 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                         q.push(format!("{REVERTED_TAG}0"));
                                     }
                                 }
-                                None => log::error!("new: session.id missing in response: {sess}"),
+                                None => {
+                                    let msg = format!("new session: missing id in response: {sess}");
+                                    log::error!("{msg}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_SESSION_CREATE,
+                                            i18n::K_SESSION_ERROR,
+                                            &[msg],
+                                        ));
+                                    }
+                                }
                             },
-                            Err(e) => log::error!("new_session: {e}"),
+                            Err(e) => {
+                                log::error!("new_session: {e}");
+                                if let Ok(mut q) = worker_pending.lock() {
+                                    q.push(err_line(
+                                        now_ms(),
+                                        ec::E_SESSION_CREATE,
+                                        i18n::K_SESSION_ERROR,
+                                        &[e],
+                                    ));
+                                }
+                            }
                         },
                         Cmd::Open { id, child } => {
                             if id.is_empty() {
@@ -930,9 +962,30 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                         refresh_todo(&client, new_id, &todos).await;
                                         request_nav(&nav, 2);
                                     }
-                                    None => log::error!("fork: id missing in response: {sess}"),
+                                    None => {
+                                        let msg = format!("fork: missing id in response: {sess}");
+                                        log::error!("{msg}");
+                                        if let Ok(mut q) = worker_pending.lock() {
+                                            q.push(err_line(
+                                                now_ms(),
+                                                ec::E_FORK_FAILED,
+                                                i18n::K_SESSION_ERROR,
+                                                &[msg],
+                                            ));
+                                        }
+                                    }
                                 },
-                                Err(e) => log::error!("fork_session: {e}"),
+                                Err(e) => {
+                                    log::error!("fork_session: {e}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_FORK_FAILED,
+                                            i18n::K_SESSION_ERROR,
+                                            &[e],
+                                        ));
+                                    }
+                                }
                             }
                         }
                         Cmd::Revert { id, message } => {
@@ -959,7 +1012,17 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     set_server_status(&status, &markers::ServerConnectionStatus::Idle);
                                     refresh_todo(&client, id, &todos).await;
                                 }
-                                Err(e) => log::error!("revert_session: {e}"),
+                                Err(e) => {
+                                    log::error!("revert_session: {e}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_REVERT_FAILED,
+                                            i18n::K_SESSION_ERROR,
+                                            &[e],
+                                        ));
+                                    }
+                                }
                             }
                         }
                         Cmd::Unrevert { id } => {
@@ -985,7 +1048,17 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     ended_in_history = load_history(&client, id, &worker_pending, &dispatcher, false).await;
                                     set_server_status(&status, &markers::ServerConnectionStatus::Idle);
                                 }
-                                Err(e) => log::error!("unrevert_session: {e}"),
+                                Err(e) => {
+                                    log::error!("unrevert_session: {e}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_UNREVERT_FAILED,
+                                            i18n::K_SESSION_ERROR,
+                                            &[e],
+                                        ));
+                                    }
+                                }
                             }
                         }
                         #[cfg(debug_assertions)]
@@ -1050,13 +1123,19 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     refresh_permissions_json(&dispatcher, &permissions).await;
                                 }
                                 Ok(false) => {
-                                    log::warn!("permission {session}/{id}: сервер не принял ответ");
+                                    let msg = "the server did not accept the answer — try again".to_string();
+                                    log::warn!("permission {session}/{id}: {msg}");
                                     // The request is still pending — keep the card
                                     // and tell the user why nothing happened.
-                                    set_permission_error(
-                                        &permission_error,
-                                        "Сервер не принял ответ — попробуй ещё раз",
-                                    );
+                                    set_permission_error(&permission_error, &msg);
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_PERMISSION_ANSWER_FAILED,
+                                            i18n::K_SERVER_ERROR,
+                                            &[msg],
+                                        ));
+                                    }
                                     refresh_permissions_json(&dispatcher, &permissions).await;
                                 }
                                 Err(e) => {
@@ -1064,10 +1143,16 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     // The card stays on screen: the user must be
                                     // able to answer again (the queue is only
                                     // cleared on success).
-                                    set_permission_error(
-                                        &permission_error,
-                                        &format!("Не удалось ответить: {e}"),
-                                    );
+                                    let msg = format!("could not answer: {e}");
+                                    set_permission_error(&permission_error, &msg);
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_PERMISSION_ANSWER_FAILED,
+                                            i18n::K_SERVER_ERROR,
+                                            &[msg],
+                                        ));
+                                    }
                                     refresh_permissions_json(&dispatcher, &permissions).await;
                                 }
                             }
@@ -1079,9 +1164,28 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             match client.remove_saved_permission(&id).await {
                                 Ok(true) => log::info!("saved permission {id} revoked"),
                                 Ok(false) => {
-                                    log::warn!("saved permission {id}: сервер не принял удаление")
+                                    let msg = format!("the server did not accept revoking saved permission {id}");
+                                    log::warn!("{msg}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_PERMISSION_REVOKE_FAILED,
+                                            i18n::K_SERVER_ERROR,
+                                            &[msg],
+                                        ));
+                                    }
                                 }
-                                Err(e) => log::error!("remove_saved_permission: {e}"),
+                                Err(e) => {
+                                    log::error!("remove_saved_permission: {e}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_PERMISSION_REVOKE_FAILED,
+                                            i18n::K_SERVER_ERROR,
+                                            &[e],
+                                        ));
+                                    }
+                                }
                             }
                             refresh_saved_permissions_json(&client, &saved_permissions).await;
                         }
@@ -1099,7 +1203,16 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     if accepted {
                                         log::info!("form {session}/{id} settled");
                                     } else {
-                                        log::warn!("form {session}/{id}: сервер не принял ответ");
+                                        let msg = format!("the server did not accept the form answer ({id})");
+                                        log::warn!("{msg}");
+                                        if let Ok(mut q) = worker_pending.lock() {
+                                            q.push(err_line(
+                                                now_ms(),
+                                                ec::E_FORM_ANSWER_FAILED,
+                                                i18n::K_SERVER_ERROR,
+                                                &[msg],
+                                            ));
+                                        }
                                     }
                                     // Drop it from the queue right away; the
                                     // `form.replied`/`form.cancelled` event does
@@ -1110,7 +1223,17 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     }
                                     refresh_forms_json(&dispatcher, &forms).await;
                                 }
-                                Err(e) => log::error!("form {session}/{id}: {e}"),
+                                Err(e) => {
+                                    log::error!("form {session}/{id}: {e}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_FORM_ANSWER_FAILED,
+                                            i18n::K_SERVER_ERROR,
+                                            &[e],
+                                        ));
+                                    }
+                                }
                             }
                         }
                         Cmd::Summarize { id } => {
@@ -1142,6 +1265,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             // blocked every compact on v2.
                             let task_client = client.clone();
                             let task_compacting = compacting.clone();
+                            let task_pending = worker_pending.clone();
                             let task_id = id.clone();
                             tokio::spawn(async move {
                                 use opencode_client::types::v2::keys as k;
@@ -1159,7 +1283,17 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     .await
                                 {
                                     Ok(()) => log::info!("summarize {task_id} requested"),
-                                    Err(e) => log::error!("summarize_session: {e}"),
+                                    Err(e) => {
+                                        log::error!("summarize_session: {e}");
+                                        if let Ok(mut q) = task_pending.lock() {
+                                            q.push(err_line(
+                                                now_ms(),
+                                                ec::E_SUMMARIZE_FAILED,
+                                                i18n::K_SERVER_ERROR,
+                                                &[e],
+                                            ));
+                                        }
+                                    }
                                 }
                                 // The compaction is over (the buffered
                                 // `session.compacted` also clears this for the
@@ -1179,7 +1313,17 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 Ok(api::InboxUpdate::Conflict) => {
                                     refresh_inbox(&client, &dispatcher, &inbox, current_session.as_deref()).await;
                                 }
-                                Err(e) => log::warn!("update_inbox {id}: {e}"),
+                                Err(e) => {
+                                    log::warn!("update_inbox {id}: {e}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_INBOX_UPDATE_FAILED,
+                                            i18n::K_PROMPT_ERROR,
+                                            &[e],
+                                        ));
+                                    }
+                                }
                             }
                         }
                         Cmd::RetryPrompt { id } => {
@@ -1239,6 +1383,14 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             // `session.inbox.cancelled` settles it.
                             if let Err(e) = client.cancel_inbox(session, id).await {
                                 log::warn!("cancel_inbox {id}: {e}");
+                                if let Ok(mut q) = worker_pending.lock() {
+                                    q.push(err_line(
+                                        now_ms(),
+                                        ec::E_INBOX_CANCEL_FAILED,
+                                        i18n::K_PROMPT_ERROR,
+                                        &[e],
+                                    ));
+                                }
                                 dispatcher.lock().await.inbox.cancel_failed(id);
                                 publish_inbox(&dispatcher, &inbox).await;
                             }
@@ -1259,7 +1411,17 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     log::info!("abort {id}: nothing was running");
                                     set_server_status(&status, &markers::ServerConnectionStatus::Idle);
                                 }
-                                Err(e) => log::error!("abort: {e}"),
+                                Err(e) => {
+                                    log::error!("abort: {e}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_ABORT_FAILED,
+                                            i18n::K_SERVER_ERROR,
+                                            &[e],
+                                        ));
+                                    }
+                                }
                             }
                         }
                         Cmd::SetModel { id, provider, model, variant } => {
@@ -1293,7 +1455,12 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 Err(e) => {
                                     log::error!("set_model: {e}");
                                     if let Ok(mut q) = worker_pending.lock() {
-                                        q.push(err_line(now_ms(), i18n::K_MODEL_SWITCH_FAILED, &[e]));
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_MODEL_SWITCH_FAILED,
+                                            i18n::K_MODEL_SWITCH_FAILED,
+                                            &[e],
+                                        ));
                                     }
                                 }
                             }
@@ -1307,7 +1474,17 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             }
                             match client.set_session_agent(id, mode).await {
                                 Ok(()) => log::info!("set_mode {id} -> {mode}"),
-                                Err(e) => log::error!("set_mode: {e}"),
+                                Err(e) => {
+                                    log::error!("set_mode: {e}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_SET_MODE_FAILED,
+                                            i18n::K_SERVER_ERROR,
+                                            &[e],
+                                        ));
+                                    }
+                                }
                             }
                         }
                         Cmd::Rename { id, title } => {
@@ -1319,7 +1496,17 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     log::info!("renamed {id} -> {title:?}");
                                     refresh_sessions(&client, &sessions, &dispatcher).await;
                                 }
-                                Err(e) => log::error!("rename_session: {e}"),
+                                Err(e) => {
+                                    log::error!("rename_session: {e}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_RENAME_FAILED,
+                                            i18n::K_SESSION_ERROR,
+                                            &[e],
+                                        ));
+                                    }
+                                }
                             }
                         }
                         Cmd::Delete { id } => {
@@ -1340,7 +1527,17 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     }
                                     refresh_sessions(&client, &sessions, &dispatcher).await;
                                 }
-                                Err(e) => log::error!("delete_session: {e}"),
+                                Err(e) => {
+                                    log::error!("delete_session: {e}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_DELETE_FAILED,
+                                            i18n::K_SESSION_ERROR,
+                                            &[e],
+                                        ));
+                                    }
+                                }
                             }
                         }
                         Cmd::DeleteAll => {
@@ -1357,6 +1554,14 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     .unwrap_or_default(),
                                 Err(e) => {
                                     log::error!("delete_all: list_sessions: {e}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_DELETE_ALL_FAILED,
+                                            i18n::K_SESSION_ERROR,
+                                            &[e],
+                                        ));
+                                    }
                                     Vec::new()
                                 }
                             };
@@ -1367,7 +1572,17 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 for id in &ids {
                                     match client.delete_session(id).await {
                                         Ok(()) => ok += 1,
-                                        Err(e) => log::error!("delete_all: {id}: {e}"),
+                                        Err(e) => {
+                                            log::error!("delete_all: {id}: {e}");
+                                            if let Ok(mut q) = worker_pending.lock() {
+                                                q.push(err_line(
+                                                    now_ms(),
+                                                    ec::E_DELETE_ALL_FAILED,
+                                                    i18n::K_SESSION_ERROR,
+                                                    &[format!("{id}: {e}")],
+                                                ));
+                                            }
+                                        }
                                     }
                                 }
                                 log::info!("delete_all: удалено {ok}/{}", ids.len());
@@ -1412,9 +1627,30 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                         // A new session must appear in the sessions list immediately.
                                         refresh_sessions(&client, &sessions, &dispatcher).await;
                                     }
-                                    None => log::error!("delete_all: нет id при создании"),
+                                    None => {
+                                        let msg = format!("delete all: new session has no id: {sess}");
+                                        log::error!("{msg}");
+                                        if let Ok(mut q) = worker_pending.lock() {
+                                            q.push(err_line(
+                                                now_ms(),
+                                                ec::E_SESSION_CREATE,
+                                                i18n::K_SESSION_ERROR,
+                                                &[msg],
+                                            ));
+                                        }
+                                    }
                                 },
-                                Err(e) => log::error!("delete_all: create_session: {e}"),
+                                Err(e) => {
+                                    log::error!("delete_all: create_session: {e}");
+                                    if let Ok(mut q) = worker_pending.lock() {
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_SESSION_CREATE,
+                                            i18n::K_SESSION_ERROR,
+                                            &[e],
+                                        ));
+                                    }
+                                }
                             }
                             request_nav(&nav, 2);
                         }
@@ -1461,7 +1697,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             let key = key.trim().to_string();
                             if key.is_empty() {
                                 if let Ok(mut q) = worker_pending.lock() {
-                                    q.push(svc_line(now_ms(), i18n::K_AUTH_EMPTY, &[]));
+                                    q.push(err_line(now_ms(), ec::E_AUTH_EMPTY, i18n::K_AUTH_EMPTY, &[]));
                                 }
                             } else {
                                 // Check the key with the provider first (Anthropic
@@ -1478,6 +1714,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     if let Ok(mut q) = worker_pending.lock() {
                                         q.push(err_line(
                                             now_ms(),
+                                            ec::E_AUTH_KEY_INVALID,
                                             i18n::K_AUTH_KEY_INVALID,
                                             &[provider.clone(), why.clone()],
                                         ));
@@ -1513,6 +1750,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                         if let Ok(mut q) = worker_pending.lock() {
                                             q.push(err_line(
                                                 now_ms(),
+                                                ec::E_AUTH_SAVE_FAILED,
                                                 i18n::K_AUTH_SAVE_FAILED,
                                                 &[provider.clone(), e],
                                             ));
@@ -1524,6 +1762,14 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                         Cmd::ConsoleLogin => {
                             if let Err(e) = console_login.begin(&client).await {
                                 log::warn!("console login: {e}");
+                                if let Ok(mut q) = worker_pending.lock() {
+                                    q.push(err_line(
+                                        now_ms(),
+                                        ec::E_AUTH_SIGNIN_FAILED,
+                                        i18n::K_AUTH_SIGNIN_FAILED,
+                                        &[e],
+                                    ));
+                                }
                             }
                         }
                         Cmd::ConsoleLoginCancel => {
@@ -1552,6 +1798,14 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                         log::info!("console login: success, disposing instances to reload config");
                         if let Err(e) = client.global_dispose().await {
                             log::warn!("console login: /global/dispose failed: {e}");
+                            if let Ok(mut q) = worker_pending.lock() {
+                                q.push(err_line(
+                                    now_ms(),
+                                    ec::E_SIGNIN_RELOAD_FAILED,
+                                    i18n::K_SERVER_ERROR,
+                                    &[e],
+                                ));
+                            }
                         }
                         opencode_client::auth::refresh_connected(&client).await;
                         refresh_models(&client, &models).await;
@@ -1564,7 +1818,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                     } else {
                         log::warn!("console login: failed: {msg}");
                         if let Ok(mut q) = worker_pending.lock() {
-                            q.push(err_line(now_ms(), i18n::K_AUTH_SIGNIN_FAILED, &[msg]));
+                            q.push(err_line(now_ms(), ec::E_AUTH_SIGNIN_FAILED, i18n::K_AUTH_SIGNIN_FAILED, &[msg]));
                         }
                     }
                 }
@@ -1574,7 +1828,12 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                     if shown_child {
                         log::error!("prompt refused: the shown session is a subagent's");
                         if let Ok(mut q) = worker_pending.lock() {
-                            q.push(svc_line(now_ms(), i18n::K_PROMPT_ERROR, &["a subagent's session is read-only".to_string()]));
+                            q.push(err_line(
+                                now_ms(),
+                                ec::E_SUBAGENT_READ_ONLY,
+                                i18n::K_PROMPT_ERROR,
+                                &["a subagent's session is read-only".to_string()],
+                            ));
                             q.push(format!("{RESTORE_DRAFT_TAG}{}", prompt.text));
                         }
                         continue;
@@ -1605,7 +1864,12 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     let msg = format!("в ответе нет session.id: {sess}");
                                     log::error!("{msg}");
                                     if let Ok(mut q) = worker_pending.lock() {
-                                        q.push(svc_line(now_ms(), i18n::K_SESSION_ERROR, &[msg]));
+                                        q.push(err_line(
+                                            now_ms(),
+                                            ec::E_SESSION_CREATE,
+                                            i18n::K_SESSION_ERROR,
+                                            &[msg],
+                                        ));
                                     }
                                     set_server_status(&status, &markers::ServerConnectionStatus::Idle);
                                     continue;
@@ -1615,8 +1879,9 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 log::error!("create_session: {e}");
                                 let emsg = e.to_string();
                                 if let Ok(mut q) = worker_pending.lock() {
-                                    q.push(svc_line(
+                                    q.push(err_line(
                                         now_ms(),
+                                        ec::E_SESSION_CREATE,
                                         i18n::K_SESSION_ERROR,
                                         &[emsg],
                                     ));
@@ -1684,7 +1949,12 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                     e.to_string()
                                 };
                                 if let Ok(mut q) = worker_pending.lock() {
-                                    q.push(svc_line(now_ms(), i18n::K_PROMPT_ERROR, &[emsg]));
+                                    let code = if is_http_not_found(&e) {
+                                        ec::E_SESSION_GONE
+                                    } else {
+                                        ec::E_PROMPT_SEND
+                                    };
+                                    q.push(err_line(now_ms(), code, i18n::K_PROMPT_ERROR, &[emsg]));
                                 }
                                 // Only this send failed: a run that was going
                                 // goes on, and its events own the status.
@@ -1698,7 +1968,15 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             // No id in the answer: a server anomaly on v2
                             // (the id is part of a successful response).
                             Ok(None) => {
-                                log::warn!("prompt_async не вернул id пользовательского сообщения");
+                                log::warn!("prompt_async returned no user message id");
+                                if let Ok(mut q) = worker_pending.lock() {
+                                    q.push(err_line(
+                                        now_ms(),
+                                        ec::E_PROMPT_SEND,
+                                        i18n::K_PROMPT_ERROR,
+                                        &["the server returned no message id".to_string()],
+                                    ));
+                                }
                             }
                         }
                     }
@@ -2228,12 +2506,16 @@ fn history_lines_v2(
                 if *outcome == IdleOutcome::Failed {
                     if let Some(err) = error {
                         if err.kind != v2keys::ERR_ABORTED && !err.message.is_empty() {
-                            let key = match err.kind.as_str() {
-                                v2keys::ERR_PROVIDER_AUTH => i18n::K_PROVIDER_KEY_REJECTED,
-                                v2keys::ERR_PROVIDER_NO_ROUTE => i18n::K_MODEL_UNAVAILABLE,
-                                _ => i18n::K_SERVER_ERROR,
+                            let (code, key) = match err.kind.as_str() {
+                                v2keys::ERR_PROVIDER_AUTH => {
+                                    (ec::E_PROVIDER_KEY_REJECTED, i18n::K_PROVIDER_KEY_REJECTED)
+                                }
+                                v2keys::ERR_PROVIDER_NO_ROUTE => {
+                                    (ec::E_MODEL_UNAVAILABLE, i18n::K_MODEL_UNAVAILABLE)
+                                }
+                                _ => (ec::E_SERVER_ERROR, i18n::K_SERVER_ERROR),
                             };
-                            lines.push(err_line(created, key, &[err.message.clone()]));
+                            lines.push(err_line(created, code, key, &[err.message.clone()]));
                         }
                     }
                 }
@@ -2474,10 +2756,16 @@ async fn load_history(
         }
         Err(e) => {
             log::error!("session_messages: {e}");
-            if clear_feed {
-                if let Ok(mut q) = pending.lock() {
+            if let Ok(mut q) = pending.lock() {
+                if clear_feed {
                     q.push(CLEAR_FEED_TAG.to_string());
                 }
+                q.push(err_line(
+                    now_ms(),
+                    ec::E_HISTORY_LOAD_FAILED,
+                    i18n::K_SESSION_ERROR,
+                    &[e],
+                ));
             }
         }
     }

@@ -310,15 +310,24 @@ ApplicationWindow {
         var m = app.tsRe.exec(line)
         return m ? m[1] : String(Date.now())
     }
-    // Translate a worker i18n token (`[[s:KEY\u001fARG…]]` / `[[e:KEY…]]`)
-    // into a display string using the app's active language (qsTr/.ts).
+    // Translate a worker i18n token into a display string using the app's
+    // active language (qsTr/.ts). Service: `[[s:KEY\u001fARG…]]`.
+    // Error: `[[e:CODE\u001fKEY\u001fARG…]]` — append the stable error code
+    // and ask the user to report it to the developer.
     function trSvc(tag, token) {
         var end = token.indexOf(app.kTagClose, tag.length)
         var inner = token.substring(tag.length, end > 0 ? end : token.length)
         var parts = inner.split(app.kArgSep)
-        var text = qsTr(parts[0])
-        for (var i = 1; i < parts.length && i <= 9; i++)
-            text = text.split("%" + i).join(parts[i])
+        var isError = tag === app.kErrOpen
+        var keyIndex = isError ? 1 : 0
+        var text = qsTr(parts[keyIndex] || "")
+        for (var i = keyIndex + 1; i < parts.length && i - keyIndex <= 9; i++)
+            text = text.split("%" + (i - keyIndex)).join(parts[i])
+        if (isError) {
+            var code = parts[0] || ""
+            if (code !== "")
+                text += "\n" + qsTr("Error code: %1. Please report this code to the developer.").arg(code)
+        }
         return text
     }
     // Whether to show the model's "thinking" ([[think]] lines) in the feed,

@@ -89,7 +89,9 @@ pub const CLEAR_FEED_TAG: &str = "[[clearfeed]]";
 // of building display text it emits a translation KEY plus placeholder args:
 //   `[[t:<ms>]][[s:KEY]]`        service notice
 //   `[[t:<ms>]][[s:KEY\u001fARG1]]`  notice with args (unit-separator)
-//   `[[t:<ms>]][[e:KEY\u001fARG1]]`  error (red bubble + in-app notification)
+//   `[[t:<ms>]][[e:CODE\u001fKEY\u001fARG1]]` error (red bubble + in-app
+//   notification + error code + report request)
+// where CODE is a stable append-only constant from `error_codes.rs`.
 // QML resolves the active translation via `qsTr(key)` in `app.trSvc()`.
 /// Service-notice token opener.
 pub const SVC_OPEN: &str = "[[s:";

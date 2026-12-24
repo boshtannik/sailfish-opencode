@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
+use crate::error_codes as ec;
 use crate::i18n::{err_line, now_ms, svc_line};
 use crate::markers::{
     proto_live_line, ANSWER_LIVE_TAG, THINK_LIVE_TAG,
@@ -1004,13 +1005,13 @@ fn on_session_error_v2(stream: &mut StreamState<'_>, error: Option<&serde_json::
         return;
     }
     log::error!("v2 session error: {msg}");
-    let key = match error_type(error) {
-        Some(k::ERR_PROVIDER_AUTH) => crate::i18n::K_PROVIDER_KEY_REJECTED,
-        Some(k::ERR_PROVIDER_NO_ROUTE) => crate::i18n::K_MODEL_UNAVAILABLE,
-        _ => crate::i18n::K_SERVER_ERROR,
+    let (code, key) = match error_type(error) {
+        Some(k::ERR_PROVIDER_AUTH) => (ec::E_PROVIDER_KEY_REJECTED, crate::i18n::K_PROVIDER_KEY_REJECTED),
+        Some(k::ERR_PROVIDER_NO_ROUTE) => (ec::E_MODEL_UNAVAILABLE, crate::i18n::K_MODEL_UNAVAILABLE),
+        _ => (ec::E_SERVER_ERROR, crate::i18n::K_SERVER_ERROR),
     };
     if let Ok(mut q) = stream.pending.lock() {
-        q.push(err_line(now_ms(), key, &[msg]));
+        q.push(err_line(now_ms(), code, key, &[msg]));
     }
     // Connection/stream errors set status to "error" from run_stream (SSE closed).
     // Session execution errors (including quota/free-usage) must not flip the header

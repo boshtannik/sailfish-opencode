@@ -1378,6 +1378,10 @@ long press — remove</source>
         <source>idle</source>
         <translation>готов</translation>
     </message>
+    <message>
+        <source>Error code: %1. Please report this code to the developer.</source>
+        <translation>Код ошибки: %1. Пожалуйста, сообщите этот код разработчику.</translation>
+    </message>
 </context>
 <context>
     <name>ModelPickerPage</name>

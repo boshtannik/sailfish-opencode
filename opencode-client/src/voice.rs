@@ -3,7 +3,8 @@
 //! playback (piper). Everything runs locally; the user picks and downloads models.
 
 use crate::cmd::Cmd;
-use crate::i18n::{now_ms, svc_line};
+use crate::error_codes as ec;
+use crate::i18n::{err_line, now_ms, svc_line};
 use crate::markers::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -681,8 +682,9 @@ log::error!("models dir: {e}");
                 if state == Phase::Done {
                     q.push(svc_line(now_ms(), crate::i18n::K_MODEL_DOWNLOADED, &[name.to_string()]));
                 } else {
-                    q.push(svc_line(
+                    q.push(err_line(
                         now_ms(),
+                        ec::E_MODEL_DOWNLOAD_FAILED,
                         crate::i18n::K_MODEL_DOWNLOAD_FAILED,
                         &[name.to_string()],
                     ));
@@ -739,7 +741,12 @@ async fn run_stt_impl(voice: &Arc<VoiceState>, pending: &Arc<std::sync::Mutex<Ve
     let id = voice.stt_model.lock().map(|g| g.clone()).unwrap_or_default();
     if id.is_empty() {
         if let Ok(mut q) = pending.lock() {
-            q.push(svc_line(now_ms(), crate::i18n::K_STT_NO_MODEL_SELECTED, &[]));
+            q.push(err_line(
+                now_ms(),
+                ec::E_STT_NO_MODEL,
+                crate::i18n::K_STT_NO_MODEL_SELECTED,
+                &[],
+            ));
             q.push(proto_line(now_ms(), STT_DONE_TAG));
         }
         return;
@@ -756,7 +763,12 @@ async fn run_stt_impl(voice: &Arc<VoiceState>, pending: &Arc<std::sync::Mutex<Ve
     };
     if !model_file.exists() {
         if let Ok(mut q) = pending.lock() {
-            q.push(svc_line(now_ms(), crate::i18n::K_MODEL_NOT_DOWNLOADED, &[id]));
+            q.push(err_line(
+                now_ms(),
+                ec::E_MODEL_NOT_DOWNLOADED,
+                crate::i18n::K_MODEL_NOT_DOWNLOADED,
+                &[id],
+            ));
             q.push(proto_line(now_ms(), STT_DONE_TAG));
         }
         return;
@@ -824,14 +836,24 @@ async fn run_stt_impl(voice: &Arc<VoiceState>, pending: &Arc<std::sync::Mutex<Ve
     if let Some(e) = spawn_failure {
         log::error!("whisper-cli не запустился: {e}");
         if let Ok(mut q) = pending.lock() {
-            q.push(svc_line(now_ms(), crate::i18n::K_STT_RUN_FAILED, &[e]));
+            q.push(err_line(
+                now_ms(),
+                ec::E_STT_RUN_FAILED,
+                crate::i18n::K_STT_RUN_FAILED,
+                &[e],
+            ));
             q.push(proto_line(now_ms(), STT_DONE_TAG));
         }
         return;
     }
     if run_failure.is_some() {
         if let Ok(mut q) = pending.lock() {
-            q.push(svc_line(now_ms(), crate::i18n::K_STT_RESULT_FAILED, &[]));
+            q.push(err_line(
+                now_ms(),
+                ec::E_STT_RESULT_FAILED,
+                crate::i18n::K_STT_RESULT_FAILED,
+                &[],
+            ));
             q.push(proto_line(now_ms(), STT_DONE_TAG));
         }
         return;
@@ -990,7 +1012,12 @@ async fn run_tts_one(
     let id = voice.tts_model.lock().map(|g| g.clone()).unwrap_or_default();
     if id.is_empty() {
         if let Ok(mut q) = pending.lock() {
-            q.push(svc_line(now_ms(), crate::i18n::K_TTS_NO_MODEL_SELECTED, &[]));
+            q.push(err_line(
+                now_ms(),
+                ec::E_TTS_NO_MODEL,
+                crate::i18n::K_TTS_NO_MODEL_SELECTED,
+                &[],
+            ));
         }
         return;
     }
@@ -1003,14 +1030,20 @@ async fn run_tts_one(
     };
     let Some((onnx, config)) = piper_files(model) else {
         if let Ok(mut q) = pending.lock() {
-            q.push(svc_line(now_ms(), crate::i18n::K_MODEL_NOT_DOWNLOADED, &[id]));
+            q.push(err_line(
+                now_ms(),
+                ec::E_MODEL_NOT_DOWNLOADED,
+                crate::i18n::K_MODEL_NOT_DOWNLOADED,
+                &[id],
+            ));
         }
         return;
     };
     if !std::path::Path::new(PIPER_BIN).exists() {
         if let Ok(mut q) = pending.lock() {
-            q.push(svc_line(
+            q.push(err_line(
                 now_ms(),
+                ec::E_TTS_PIPER_MISSING,
                 crate::i18n::K_TTS_PIPER_MISSING,
                 &[PIPER_BIN.to_string()],
             ));
@@ -1073,7 +1106,12 @@ async fn run_tts_one(
             log::error!("piper не запустился: {e}");
             let emsg = e.to_string();
             if let Ok(mut q) = pending.lock() {
-                q.push(svc_line(now_ms(), crate::i18n::K_TTS_RUN_FAILED, &[emsg]));
+                q.push(err_line(
+                    now_ms(),
+                    ec::E_TTS_RUN_FAILED,
+                    crate::i18n::K_TTS_RUN_FAILED,
+                    &[emsg],
+                ));
             }
             return;
         }
@@ -1091,7 +1129,12 @@ async fn run_tts_one(
     if !out.status.success() {
         log::error!("piper: {}", String::from_utf8_lossy(&out.stderr));
         if let Ok(mut q) = pending.lock() {
-            q.push(svc_line(now_ms(), crate::i18n::K_TTS_RESULT_FAILED, &[]));
+            q.push(err_line(
+                now_ms(),
+                ec::E_TTS_RESULT_FAILED,
+                crate::i18n::K_TTS_RESULT_FAILED,
+                &[],
+            ));
         }
         return;
     }
@@ -1280,7 +1323,17 @@ pub async fn run_command(
             let dir = model_dir(id);
             match std::fs::remove_dir_all(&dir) {
                 Ok(()) => log::info!("модель {id} удалена ({})", dir.display()),
-                Err(e) => log::warn!("не удалилась {id}: {e}"),
+                Err(e) => {
+                    log::warn!("не удалилась {id}: {e}");
+                    if let Ok(mut q) = pending.lock() {
+                        q.push(err_line(
+                            now_ms(),
+                            ec::E_MODEL_DELETE_FAILED,
+                            crate::i18n::K_SERVER_ERROR,
+                            &[format!("{id}: {e}")],
+                        ));
+                    }
+                }
             }
             // If the selected model was deleted — clear the selection and pick a replacement
             // (so the user knows which model now does recognition/synthesis).
@@ -1385,8 +1438,9 @@ pub async fn run_command(
                     log::error!("обновление каталога: {e}");
                     let emsg = e.to_string();
                     if let Ok(mut q) = pendant.lock() {
-                        q.push(svc_line(
+                        q.push(err_line(
                             now_ms(),
+                            ec::E_CATALOG_REFRESH_FAILED,
                             crate::i18n::K_CATALOG_REFRESH_FAILED,
                             &[emsg],
                         ));

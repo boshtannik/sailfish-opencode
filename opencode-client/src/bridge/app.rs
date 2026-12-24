@@ -700,7 +700,12 @@ pub struct AppBridge {
         let msg = crate::types::event::human_session_error(Some(&payload));
         log::info!("QML mock_error {kind:?} -> {msg:?}");
         if let Ok(mut q) = self.pending_messages.lock() {
-            q.push(err_line(now_ms(), crate::i18n::K_SERVER_ERROR, &[msg]));
+            q.push(err_line(
+                now_ms(),
+                crate::error_codes::E_SERVER_ERROR,
+                crate::i18n::K_SERVER_ERROR,
+                &[msg],
+            ));
         }
     }),
     /// QML (dev): generate a mock access request, as if the agent requested

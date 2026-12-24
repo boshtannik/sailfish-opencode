@@ -10,6 +10,7 @@ pub mod auth;
 pub mod audio;
 pub mod bridge;
 pub mod cmd;
+pub mod error_codes;
 pub mod event;
 pub mod i18n;
 pub mod markers;

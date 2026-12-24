@@ -1376,6 +1376,10 @@ lang drücken — entfernen</translation>
         <source>attempt #%1</source>
         <translation>Versuch %1</translation>
     </message>
+    <message>
+        <source>Error code: %1. Please report this code to the developer.</source>
+        <translation>Fehlercode: %1. Bitte melden Sie diesen Code dem Entwickler.</translation>
+    </message>
 </context>
 <context>
     <name>ModelPickerPage</name>

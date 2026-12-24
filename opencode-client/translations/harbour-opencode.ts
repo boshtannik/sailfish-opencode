@@ -1371,6 +1371,10 @@ long press — remove</source>
         <source>idle</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>Error code: %1. Please report this code to the developer.</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>ModelPickerPage</name>

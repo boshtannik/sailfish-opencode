@@ -86,8 +86,33 @@ pub fn svc_line(ts: u64, key: &str, args: &[String]) -> String {
     i18n_line(ts, SVC_OPEN, key, args)
 }
 
-/// Error line: `[[t:<ms>]][[e:KEY\u001fARG…]]`. QML translates, notifies and
-/// renders a red bubble.
-pub fn err_line(ts: u64, key: &str, args: &[String]) -> String {
-    i18n_line(ts, ERR_OPEN, key, args)
+/// Error line: `[[t:<ms>]][[e:CODE\u001fKEY\u001fARG…]]`. QML translates
+/// KEY, notifies the user, appends the stable CODE with a request to report
+/// it, and renders a red bubble. `code` must be one of `error_codes::*`.
+pub fn err_line(ts: u64, code: &str, key: &str, args: &[String]) -> String {
+    let mut body = format!("{ERR_OPEN}{code}{ARG_SEP}{key}");
+    for a in args {
+        body.push(ARG_SEP);
+        body.push_str(a);
+    }
+    proto_line(ts, &format!("{body}{TAG_CLOSE}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error_codes;
+
+    #[test]
+    fn error_line_carries_code_key_and_args() {
+        let line = err_line(
+            42,
+            error_codes::E_MODEL_UNAVAILABLE,
+            K_MODEL_UNAVAILABLE,
+            &["Model unavailable: p/m".to_string()],
+        );
+        assert!(line.starts_with("[[t:42]][[e:E0014\u{1f}"), "{line}");
+        assert!(line.contains(K_MODEL_UNAVAILABLE), "{line}");
+        assert!(line.ends_with("\u{1f}Model unavailable: p/m]]"), "{line}");
+    }
 }

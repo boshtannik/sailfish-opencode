@@ -1376,6 +1376,10 @@ long press — remove</source>
         <source>attempt #%1</source>
         <translation>спроба %1</translation>
     </message>
+    <message>
+        <source>Error code: %1. Please report this code to the developer.</source>
+        <translation>Код помилки: %1. Будь ласка, повідомте цей код розробнику.</translation>
+    </message>
 </context>
 <context>
     <name>ModelPickerPage</name>
