@@ -532,6 +532,10 @@ voice answers (Settings → Voice models).</source>
         <translation>Увійти через OpenCode</translation>
     </message>
     <message>
+        <source>Sign in again</source>
+        <translation>Увійти знову</translation>
+    </message>
+    <message>
         <source>Sign-in failed</source>
         <translation>Не вдалося увійти</translation>
     </message>

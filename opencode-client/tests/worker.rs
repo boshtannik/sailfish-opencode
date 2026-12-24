@@ -53,6 +53,8 @@ struct Server {
     history: Vec<(String, serde_json::Value)>,
     /// The server's default model, which a session without one is given.
     default_model: Option<(String, String)>,
+    /// Provider ids with an active credential (`GET /api/credential`).
+    connected_providers: Vec<String>,
     /// `GET …/session/{id}` answers late, as over a slow link.
     slow_get_session: bool,
 }
@@ -230,7 +232,8 @@ impl OpenCodeApi for Fake {
         async { Err(UNSCRIPTED.to_string()) }
     }
     fn connected_providers(&self) -> impl Future<Output = Result<Vec<String>, String>> + Send {
-        async { Ok(Vec::new()) }
+        let list = self.server.lock().unwrap().connected_providers.clone();
+        async move { Ok(list) }
     }
 }
 
@@ -429,6 +432,17 @@ async fn a_prompt_goes_to_the_shown_session() {
         r.prompt("hello");
         r.until("the prompt is sent", |r| !r.server.lock().unwrap().prompts.is_empty()).await;
         assert_eq!(r.server.lock().unwrap().prompts, vec![(SES.to_string(), "hello".to_string())]);
+    })
+    .await;
+}
+
+/// A credential persisted by the server is seen at startup, so the UI can
+/// show the signed-in state on a fresh app launch without signing in again.
+#[tokio::test]
+async fn a_stored_credential_is_connected_on_startup() {
+    with_worker(|s| s.connected_providers = vec!["opencode".into()], |r| async move {
+        r.started().await;
+        assert!(opencode_client::auth::has_api_key(opencode_client::auth::OPENCODE_PROVIDER));
     })
     .await;
 }

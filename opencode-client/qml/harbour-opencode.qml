@@ -114,6 +114,10 @@ ApplicationWindow {
                                   ? app.kDeliveryQueue : app.kDeliverySteer
     // OpenCode Console device-login state (worker → QML): {state,url,code,message}.
     property var consoleLogin: ({ "state": "idle", "url": "", "code": "", "message": "" })
+    // True while an OpenCode credential (Console sign-in or API key) is stored
+    // on the server. Read from the worker's connected-provider cache each poll,
+    // so the signed-in state survives app launches without re-authenticating.
+    property bool opencodeConnected: false
     // Verification URL already opened in the browser (auto-open only once).
     property string consoleLoginOpenedUrl: ""
     // ── Worker ↔ QML protocol markers ─────────────────────────────────────────
@@ -1319,6 +1323,10 @@ ApplicationWindow {
                 console.log("settings parse error: " + e)
             }
         }
+        bridge.gui_mark("auth")
+        var connected = bridge.provider_key_set()
+        if (connected !== app.opencodeConnected)
+            app.opencodeConnected = connected
         bridge.gui_mark("login")
         var lj = bridge.console_login_json()
         if (app.pollChanged("login", lj)) {

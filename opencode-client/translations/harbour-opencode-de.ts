@@ -532,6 +532,10 @@ Sprachantworten zu aktivieren (Einstellungen → Sprachmodelle).</translation>
         <translation>Mit OpenCode anmelden</translation>
     </message>
     <message>
+        <source>Sign in again</source>
+        <translation>Erneut anmelden</translation>
+    </message>
+    <message>
         <source>Sign-in failed</source>
         <translation>Anmeldung fehlgeschlagen</translation>
     </message>

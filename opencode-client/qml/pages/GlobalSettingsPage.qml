@@ -26,6 +26,15 @@ Item {
                                   && appWindow.consoleLogin)
                                  ? appWindow.consoleLogin
                                  : ({ "state": "idle", "url": "", "code": "", "message": "" })
+    // Persisted provider authentication (Console account or API key).
+    readonly property bool opencodeConnected: (typeof appWindow !== "undefined"
+                                               && appWindow && appWindow.opencodeConnected)
+                                              ? true : false
+    // Signed in: a fresh sign-in just completed, or a stored credential is
+    // active (e.g. after restarting the app). A failed attempt still shows its
+    // error/retry UI even if an older credential exists.
+    readonly property bool signedIn: login.state === "success"
+                                     || (login.state !== "error" && opencodeConnected)
 
     Component.onCompleted: {
         refreshProviderKey()
@@ -702,6 +711,7 @@ Item {
 
             Label {
                 visible: globalSettingsPage.login.state !== "waiting"
+                         && !globalSettingsPage.signedIn
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 text: qsTr("Sign in to your opencode.ai account. The app shows a code to enter in the browser.")
@@ -713,7 +723,9 @@ Item {
             Button {
                 visible: globalSettingsPage.login.state !== "waiting"
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: qsTr("Sign in with OpenCode")
+                text: globalSettingsPage.signedIn
+                      ? qsTr("Sign in again")
+                      : qsTr("Sign in with OpenCode")
                 onClicked: globalSettingsPage.appWindow.startConsoleLogin()
             }
 
@@ -768,16 +780,17 @@ Item {
             }
 
             Label {
-                visible: globalSettingsPage.login.state === "success"
-                         || globalSettingsPage.login.state === "error"
+                visible: globalSettingsPage.login.state !== "waiting"
+                         && (globalSettingsPage.signedIn
+                             || globalSettingsPage.login.state === "error")
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
-                text: globalSettingsPage.login.state === "success"
+                text: globalSettingsPage.signedIn
                       ? qsTr("Signed in ✓")
                       : qsTr("Sign-in failed") + (globalSettingsPage.login.message !== ""
                             ? ": " + globalSettingsPage.login.message : "")
                 wrapMode: Text.Wrap
-                color: globalSettingsPage.login.state === "success"
+                color: globalSettingsPage.signedIn
                        ? Theme.highlightColor : Theme.secondaryColor
                 font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
             }

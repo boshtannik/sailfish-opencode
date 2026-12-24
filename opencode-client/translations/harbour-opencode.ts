@@ -531,6 +531,10 @@ voice answers (Settings → Voice models).</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>Sign in again</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Sign-in failed</source>
         <translation type="unfinished"></translation>
     </message>

@@ -532,6 +532,10 @@ voice answers (Settings → Voice models).</source>
         <translation>Kirjaudu OpenCodella</translation>
     </message>
     <message>
+        <source>Sign in again</source>
+        <translation>Kirjaudu uudelleen</translation>
+    </message>
+    <message>
         <source>Sign-in failed</source>
         <translation>Kirjautuminen epäonnistui</translation>
     </message>

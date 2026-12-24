@@ -762,6 +762,11 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             }
                             Some(false) | None => {}
                         }
+                        // Credential events also re-arm this refresh (login,
+                        // logout, key changes, credential switches): keep the
+                        // cached connected-provider state in sync so Settings
+                        // shows the persisted signed-in state across launches.
+                        opencode_client::auth::refresh_connected(&client).await;
                     }
                 }
 
