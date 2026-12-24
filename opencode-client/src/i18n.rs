@@ -92,12 +92,29 @@ pub fn svc_line(ts: u64, key: &str, args: &[String]) -> String {
 /// `guidance` mode (user-actionable conditions such as an unavailable model)
 /// omits the code/report footer.
 pub fn err_line(ts: u64, error: crate::error_codes::ErrorCode, key: &str, args: &[String]) -> String {
+    error_line_with(ERR_OPEN, ts, error, key, args)
+}
+
+/// Same as [`err_line`], but marks the error as historical: QML still shows
+/// the red bubble, yet does not play the ding / publish a notification again
+/// (e.g. a failed idle record reloaded from session history).
+pub fn quiet_err_line(ts: u64, error: crate::error_codes::ErrorCode, key: &str, args: &[String]) -> String {
+    error_line_with(QUIET_ERR_OPEN, ts, error, key, args)
+}
+
+fn error_line_with(
+    open: &str,
+    ts: u64,
+    error: crate::error_codes::ErrorCode,
+    key: &str,
+    args: &[String],
+) -> String {
     let mode = if error.should_report() {
         ERR_MODE_REPORT
     } else {
         ERR_MODE_GUIDANCE
     };
-    let mut body = format!("{ERR_OPEN}{}{ARG_SEP}{mode}{ARG_SEP}{key}", error.code);
+    let mut body = format!("{open}{}{ARG_SEP}{mode}{ARG_SEP}{key}", error.code);
     for a in args {
         body.push(ARG_SEP);
         body.push_str(a);
@@ -119,6 +136,19 @@ mod tests {
             &["boom".to_string()],
         );
         assert!(line.starts_with("[[t:42]][[e:E0002\u{1f}report\u{1f}"), "{line}");
+        assert!(line.contains(K_SERVER_ERROR), "{line}");
+        assert!(line.ends_with("\u{1f}boom]]"), "{line}");
+    }
+
+    #[test]
+    fn quiet_error_line_keeps_payload_but_uses_quiet_opener() {
+        let line = quiet_err_line(
+            42,
+            error_codes::E_SERVER_ERROR,
+            K_SERVER_ERROR,
+            &["boom".to_string()],
+        );
+        assert!(line.starts_with("[[t:42]][[q:E0002\u{1f}report\u{1f}"), "{line}");
         assert!(line.contains(K_SERVER_ERROR), "{line}");
         assert!(line.ends_with("\u{1f}boom]]"), "{line}");
     }

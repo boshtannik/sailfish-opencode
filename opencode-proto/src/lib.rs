@@ -10,7 +10,7 @@
 //! `kSvcOpen`, `kErrOpen`, `kTagClose`, `kErrTag`, `kSttTag`, `kTtsTag`,
 //! `kTtsStopTag`, `kSttDoneTag`, `kArgSep`, `kMsgIdOpen`, `kRevertedTag`,
 //! `kRestoreDraftTag`, `kInboxState*`, `kToolTag`, `kPartIdOpen`,
-//! `kClearFeedTag`, plus helpers
+//! `kClearFeedTag`, `kErrOpen`, `kQuietErrOpen`, plus helpers
 //! `stripTs`, `lineIs`, `partIdOf`, `stripPartId`, `liveIndexOf`). Keep both
 //! files in sync: only change a marker here and in the QML mirror.
 
@@ -96,8 +96,13 @@ pub const CLEAR_FEED_TAG: &str = "[[clearfeed]]";
 // QML resolves the active translation via `qsTr(key)` in `app.trSvc()`.
 /// Service-notice token opener.
 pub const SVC_OPEN: &str = "[[s:";
-/// Error token opener.
+/// Error token opener (live error: red bubble + notification/sound).
 pub const ERR_OPEN: &str = "[[e:";
+/// Quiet error token opener: same payload/shape as `ERR_OPEN`, but rendered
+/// as a red bubble WITHOUT re-notifying. Used for errors recovered from
+/// session history, which were already shown when they originally happened
+/// and must not ring/notify every time the session is reopened.
+pub const QUIET_ERR_OPEN: &str = "[[q:";
 /// Error-token mode: show/ask the user to report the error code.
 pub const ERR_MODE_REPORT: &str = "report";
 /// Error-token mode: guidance-only (no code/report footer).

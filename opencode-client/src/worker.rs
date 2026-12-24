@@ -12,7 +12,7 @@ use opencode_client::api;
 use opencode_client::cmd::Cmd;
 use opencode_client::event;
 use opencode_client::error_codes as ec;
-use opencode_client::i18n::{self, err_line, now_ms, svc_line};
+use opencode_client::i18n::{self, err_line, now_ms, quiet_err_line, svc_line};
 use opencode_client::markers::{self, *};
 use opencode_client::settings::Settings;
 use opencode_client::types::keys;
@@ -2515,7 +2515,14 @@ fn history_lines_v2(
                                 }
                                 _ => (ec::E_SERVER_ERROR, i18n::K_SERVER_ERROR),
                             };
-                            lines.push(err_line(created, code, key, &[err.message.clone()]));
+                            // History record: show the red bubble, but do not
+                            // notify again when the session is reopened.
+                            lines.push(quiet_err_line(
+                                created,
+                                code,
+                                key,
+                                &[err.message.clone()],
+                            ));
                         }
                     }
                 }

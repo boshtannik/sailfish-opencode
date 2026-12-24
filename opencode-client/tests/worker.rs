@@ -17,8 +17,8 @@ use opencode_client::cmd::Cmd;
 use opencode_client::event::dispatcher::DispatcherState;
 use opencode_client::i18n::K_TTS_NO_MODEL_SELECTED;
 use opencode_client::markers::{
-    CLEAR_FEED_TAG, INBOX_STATE_FAILED, INBOX_STATE_PAUSED, INBOX_STATE_PENDING, MSG_ID_OPEN, RESTORE_DRAFT_TAG, STATUS_BUSY, STATUS_IDLE,
-    STATUS_RETRY_PREFIX, TAG_CLOSE, USER_PREFIX,
+    CLEAR_FEED_TAG, ERR_OPEN, INBOX_STATE_FAILED, INBOX_STATE_PAUSED, INBOX_STATE_PENDING, MSG_ID_OPEN, QUIET_ERR_OPEN,
+    RESTORE_DRAFT_TAG, STATUS_BUSY, STATUS_IDLE, STATUS_RETRY_PREFIX, TAG_CLOSE, USER_PREFIX,
 };
 use opencode_client::types::v2::form::FormInfo;
 use opencode_client::types::v2::integration::{Attempt, AttemptStatus};
@@ -818,6 +818,31 @@ async fn a_prompt_that_commits_a_revert_still_reaches_the_chat() {
         r.enqueued(&id, "try again", "steer");
         r.delivered(&id);
         r.until("the prompt is in the chat", |r| r.has_line(&user_line("try again", &id))).await;
+    })
+    .await;
+}
+
+/// A failed turn remembered in the history is rendered as an error bubble
+/// but marked quiet: reopening the session must not alert again for an old
+/// failure (it was notified when it originally happened).
+#[tokio::test]
+async fn failed_history_turn_is_shown_without_a_fresh_alert() {
+    let history = serde_json::json!([{
+        "id": "msg_idle_failed",
+        "type": "idle",
+        "time": { "created": 7 },
+        "outcome": "failed",
+        "error": { "type": "provider.no-route", "message": "Model unavailable: old/model" }
+    }]);
+    with_worker(|s| s.history.push((SES.to_string(), history)), |r| async move {
+        r.until("the failed history turn shows", |r| r.has_line("Model unavailable: old/model")).await;
+        let lines = r.lines();
+        let line = lines
+            .iter()
+            .find(|l| l.contains("Model unavailable: old/model"))
+            .expect("failed history line");
+        assert!(line.contains(QUIET_ERR_OPEN), "{line}");
+        assert!(!line.contains(ERR_OPEN), "{line}");
     })
     .await;
 }

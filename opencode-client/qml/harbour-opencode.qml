@@ -195,6 +195,9 @@ ApplicationWindow {
     // `[[e:KEY]]` — error (red bubble + notification), args after \u001f.
     readonly property string kSvcOpen: "[[s:"
     readonly property string kErrOpen: "[[e:"
+    // Quiet error token: same error payload, rendered as a red bubble but
+    // WITHOUT a new notification/sound (reloaded session-history errors).
+    readonly property string kQuietErrOpen: "[[q:"
     readonly property string kErrModeReport: "report"
     readonly property string kErrModeGuidance: "guidance"
     readonly property string kTagClose: "]]"
@@ -330,7 +333,7 @@ ApplicationWindow {
         var end = token.indexOf(app.kTagClose, tag.length)
         var inner = token.substring(tag.length, end > 0 ? end : token.length)
         var parts = inner.split(app.kArgSep)
-        var isError = tag === app.kErrOpen
+        var isError = tag === app.kErrOpen || tag === app.kQuietErrOpen
         var keyIndex = isError ? 2 : 0
         var text = qsTr(parts[keyIndex] || "")
         for (var i = keyIndex + 1; i < parts.length && i - keyIndex <= 9; i++)
@@ -953,11 +956,17 @@ ApplicationWindow {
 
                     // Server error (e.g. "free usage exceeded") — notify right
                     // away and push a red bubble, so it does not look like the
-                    // agent is silently working. Worker sends `[[e:KEY]]`.
-                    if (app.lineIs(bodyTmp, app.kErrOpen)) {
+                    // agent is silently working. Worker sends `[[e:CODE...]]`
+                    // for live errors and `[[q:CODE...]]` for errors reloaded
+                    // from history (quiet: red bubble only, no new alert).
+                    if (app.lineIs(bodyTmp, app.kErrOpen)
+                            || app.lineIs(bodyTmp, app.kQuietErrOpen)) {
                         app.recognizing = false
-                        var errText = app.trSvc(app.kErrOpen, bodyTmp)
-                        app.publishError(errText)
+                        var errTag = app.lineIs(bodyTmp, app.kQuietErrOpen)
+                                     ? app.kQuietErrOpen : app.kErrOpen
+                        var errText = app.trSvc(errTag, bodyTmp)
+                        if (errTag === app.kErrOpen)
+                            app.publishError(errText)
                         acc = acc.concat(app.kTsOpen + app.msOf(line) + app.kTsClose
                                          + app.kErrTag + errText)
                         continue
