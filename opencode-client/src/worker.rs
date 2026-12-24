@@ -2266,11 +2266,11 @@ fn refresh_sounds(sounds: &Arc<std::sync::Mutex<String>>) {
     let dir = std::env::var("OPENCODE_SOUNDS_DIR")
         .unwrap_or_else(|_| "/usr/share/harbour-opencode/sounds".to_string());
     let entries = [
-        ("Select", "select.wav"),
-        ("Good action", "good_action.wav"),
-        ("Bad action", "bad_action.wav"),
+        ("Ding", "ding.wav"),
+        ("Jump", "jump.wav"),
+        ("Ask", "ask.wav"),
         ("Error", "error.wav"),
-        ("Chime", "chime.wav"),
+        ("Tick", "tick.wav"),
     ];
     let mut arr: Vec<serde_json::Value> = Vec::new();
     for (name, file) in entries {

@@ -2023,18 +2023,22 @@ ApplicationWindow {
         dingSetting.sync()
     }
 
-    // Preview of the selected tune: first mute all slots, then play
-    // with a small pause — an instant play after stop often fails
-    // (the sound works "every other time").
-    Timer {
-        id: dingPreviewTimer
-        interval: 80
-        onTriggered: app.playDing()
+    // Dedicated preview player for the settings sound picker. MediaPlayer
+    // handles loading a freshly selected WAV and reliably plays on every tap
+    // (unlike reusing the short SoundEffect slots, which sometimes missed a
+    // selection while the source was being swapped).
+    MediaPlayer {
+        id: soundPreview
+        autoPlay: false
     }
     function previewDing(path) {
+        if (!path)
+            return
         app.setDingSound(path)
         app.stopDing()
-        dingPreviewTimer.start()
+        soundPreview.stop()
+        soundPreview.source = path
+        soundPreview.play()
     }
 
     function dingSoundName() {
