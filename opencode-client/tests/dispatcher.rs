@@ -734,7 +734,8 @@ fn execution_failed_surfaces_model_unavailable_error() {
     );
     let q = fx.pending.lock().unwrap();
     assert_eq!(q.len(), 1, "expected one error line, got {q:?}");
-    assert!(q[0].contains(opencode_client::error_codes::E_MODEL_UNAVAILABLE), "{}", q[0]);
+    assert!(q[0].contains(opencode_client::error_codes::E_MODEL_UNAVAILABLE.code), "{}", q[0]);
+    assert!(q[0].contains(opencode_proto::ERR_MODE_GUIDANCE), "{}", q[0]);
     assert!(q[0].contains(opencode_client::i18n::K_MODEL_UNAVAILABLE), "{}", q[0]);
     assert!(q[0].contains("Model unavailable: opencode/deepseek-v4.1-flash"), "{}", q[0]);
 }
@@ -779,7 +780,7 @@ fn session_error_surfaces_the_error_message() {
     }
     let q = fx.pending.lock().unwrap();
     assert_eq!(q.len(), 1, "expected one error line, got {q:?}");
-    assert!(q[0].contains(opencode_client::error_codes::E_MODEL_UNAVAILABLE), "{}", q[0]);
+    assert!(q[0].contains(opencode_client::error_codes::E_MODEL_UNAVAILABLE.code), "{}", q[0]);
     assert!(q[0].contains("No route for the model"), "{}", q[0]);
 }
 

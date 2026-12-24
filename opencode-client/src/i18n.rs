@@ -86,11 +86,18 @@ pub fn svc_line(ts: u64, key: &str, args: &[String]) -> String {
     i18n_line(ts, SVC_OPEN, key, args)
 }
 
-/// Error line: `[[t:<ms>]][[e:CODE\u001fKEY\u001fARG…]]`. QML translates
-/// KEY, notifies the user, appends the stable CODE with a request to report
-/// it, and renders a red bubble. `code` must be one of `error_codes::*`.
-pub fn err_line(ts: u64, code: &str, key: &str, args: &[String]) -> String {
-    let mut body = format!("{ERR_OPEN}{code}{ARG_SEP}{key}");
+/// Error line: `[[t:<ms>]][[e:CODE\u001fMODE\u001fKEY\u001fARG…]]`. QML
+/// translates KEY, notifies the user and renders a red bubble; in `report`
+/// mode it appends the stable CODE with a request to report it, while
+/// `guidance` mode (user-actionable conditions such as an unavailable model)
+/// omits the code/report footer.
+pub fn err_line(ts: u64, error: crate::error_codes::ErrorCode, key: &str, args: &[String]) -> String {
+    let mode = if error.should_report() {
+        ERR_MODE_REPORT
+    } else {
+        ERR_MODE_GUIDANCE
+    };
+    let mut body = format!("{ERR_OPEN}{}{ARG_SEP}{mode}{ARG_SEP}{key}", error.code);
     for a in args {
         body.push(ARG_SEP);
         body.push_str(a);
@@ -104,15 +111,27 @@ mod tests {
     use crate::error_codes;
 
     #[test]
-    fn error_line_carries_code_key_and_args() {
+    fn reportable_error_line_carries_code_mode_key_and_args() {
         let line = err_line(
             42,
+            error_codes::E_SERVER_ERROR,
+            K_SERVER_ERROR,
+            &["boom".to_string()],
+        );
+        assert!(line.starts_with("[[t:42]][[e:E0002\u{1f}report\u{1f}"), "{line}");
+        assert!(line.contains(K_SERVER_ERROR), "{line}");
+        assert!(line.ends_with("\u{1f}boom]]"), "{line}");
+    }
+
+    #[test]
+    fn guidance_error_line_uses_guidance_mode() {
+        let line = err_line(
+            7,
             error_codes::E_MODEL_UNAVAILABLE,
             K_MODEL_UNAVAILABLE,
             &["Model unavailable: p/m".to_string()],
         );
-        assert!(line.starts_with("[[t:42]][[e:E0014\u{1f}"), "{line}");
+        assert!(line.starts_with("[[t:7]][[e:E0014\u{1f}guidance\u{1f}"), "{line}");
         assert!(line.contains(K_MODEL_UNAVAILABLE), "{line}");
-        assert!(line.ends_with("\u{1f}Model unavailable: p/m]]"), "{line}");
     }
 }

@@ -89,14 +89,19 @@ pub const CLEAR_FEED_TAG: &str = "[[clearfeed]]";
 // of building display text it emits a translation KEY plus placeholder args:
 //   `[[t:<ms>]][[s:KEY]]`        service notice
 //   `[[t:<ms>]][[s:KEY\u001fARG1]]`  notice with args (unit-separator)
-//   `[[t:<ms>]][[e:CODE\u001fKEY\u001fARG1]]` error (red bubble + in-app
-//   notification + error code + report request)
-// where CODE is a stable append-only constant from `error_codes.rs`.
+//   `[[t:<ms>]][[e:CODE\u001fMODE\u001fKEY\u001fARG1]]` error (red bubble +
+//   in-app notification). CODE is a stable append-only constant from
+//   `error_codes.rs`; MODE is `report` (show code + report request) or
+//   `guidance` (actionable guidance only, no code footer).
 // QML resolves the active translation via `qsTr(key)` in `app.trSvc()`.
 /// Service-notice token opener.
 pub const SVC_OPEN: &str = "[[s:";
 /// Error token opener.
 pub const ERR_OPEN: &str = "[[e:";
+/// Error-token mode: show/ask the user to report the error code.
+pub const ERR_MODE_REPORT: &str = "report";
+/// Error-token mode: guidance-only (no code/report footer).
+pub const ERR_MODE_GUIDANCE: &str = "guidance";
 /// Generic token closer (`]]`, same as the timestamp closer).
 pub const TAG_CLOSE: &str = "]]";
 /// Argument separator inside i18n tokens (unit separator; safe in chat lines).

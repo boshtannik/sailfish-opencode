@@ -186,6 +186,8 @@ ApplicationWindow {
     // `[[e:KEY]]` — error (red bubble + notification), args after \u001f.
     readonly property string kSvcOpen: "[[s:"
     readonly property string kErrOpen: "[[e:"
+    readonly property string kErrModeReport: "report"
+    readonly property string kErrModeGuidance: "guidance"
     readonly property string kTagClose: "]]"
     readonly property string kArgSep: "\u001f"
     // Bubble markers (built by QML for system styling; the worker itself
@@ -312,18 +314,19 @@ ApplicationWindow {
     }
     // Translate a worker i18n token into a display string using the app's
     // active language (qsTr/.ts). Service: `[[s:KEY\u001fARG…]]`.
-    // Error: `[[e:CODE\u001fKEY\u001fARG…]]` — append the stable error code
-    // and ask the user to report it to the developer.
+    // Error: `[[e:CODE\u001fMODE\u001fKEY\u001fARG…]]`; in `report` mode
+    // append the stable error code and ask the user to report it, while
+    // `guidance` mode shows only the actionable message.
     function trSvc(tag, token) {
         var end = token.indexOf(app.kTagClose, tag.length)
         var inner = token.substring(tag.length, end > 0 ? end : token.length)
         var parts = inner.split(app.kArgSep)
         var isError = tag === app.kErrOpen
-        var keyIndex = isError ? 1 : 0
+        var keyIndex = isError ? 2 : 0
         var text = qsTr(parts[keyIndex] || "")
         for (var i = keyIndex + 1; i < parts.length && i - keyIndex <= 9; i++)
             text = text.split("%" + (i - keyIndex)).join(parts[i])
-        if (isError) {
+        if (isError && parts[1] === app.kErrModeReport) {
             var code = parts[0] || ""
             if (code !== "")
                 text += "\n" + qsTr("Error code: %1. Please report this code to the developer.").arg(code)
