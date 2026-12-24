@@ -4,7 +4,7 @@
 //! runtime off the Qt main thread (see `main.rs`).
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 
@@ -513,7 +513,16 @@ pub async fn run_stream<A: api::OpenCodeApi>(
     // Show previously started sessions and available models immediately.
     refresh_sessions(&client, &sessions, &dispatcher).await;
     opencode_client::auth::refresh_connected(&client).await;
-    refresh_models(&client, &models).await;
+    // opencode 2.6 loads the model catalog asynchronously after boot/location
+    // reload: an immediate `/api/model` can be empty or a stale pre-login list.
+    // Retry shortly when empty; catalog events below refresh it when it settles.
+    let model_catalog_loaded = refresh_models(&client, &models).await == Some(true);
+    let mut model_refresh_due: Option<Instant> = if model_catalog_loaded {
+        None
+    } else {
+        Some(Instant::now() + Duration::from_millis(1_200))
+    };
+    let mut model_refresh_retries: u8 = 0;
     refresh_sounds(&sounds);
     // Resume the last session on startup — the chat shows its history.
     // The blocks the history loaded last holds as ended. Events queue while
@@ -646,6 +655,14 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             let mut st = dispatcher.lock().await;
                             let _ = event::dispatcher::dispatch_v2(&env, &mut st, &mut stream);
                         }
+                        // Catalog/config invalidation: model.updated fires once
+                        // the server has finished rebuilding the model list after
+                        // boot or a credential/location reload. Debounce the burst
+                        // of updated events and re-read `/api/model` after it.
+                        if is_model_catalog_event(env.kind.as_str()) {
+                            model_refresh_retries = 0;
+                            model_refresh_due = Some(Instant::now() + Duration::from_millis(300));
+                        }
                         if inbox_stale {
                             inbox_stale = false;
                             read_inbox(&client, &dispatcher, &inbox, current_session.as_deref(), InboxRead::AfterRevert).await;
@@ -730,6 +747,22 @@ pub async fn run_stream<A: api::OpenCodeApi>(
             }
             _ = tick.tick() => {
                 ticks = ticks.wrapping_add(1);
+
+                if let Some(due) = model_refresh_due {
+                    if Instant::now() >= due {
+                        model_refresh_due = None;
+                        match refresh_models(&client, &models).await {
+                            Some(true) => model_refresh_retries = 0,
+                            // Still empty (slow catalog load): retry a few times;
+                            // a model.updated event also re-arms this.
+                            Some(false) if model_refresh_retries < 5 => {
+                                model_refresh_retries += 1;
+                                model_refresh_due = Some(Instant::now() + Duration::from_millis(1_200));
+                            }
+                            Some(false) | None => {}
+                        }
+                    }
+                }
 
                 // The shown session changed (opened, created, deleted): its
                 // inbox starts from the server's list.
@@ -1522,6 +1555,9 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                         }
                         opencode_client::auth::refresh_connected(&client).await;
                         refresh_models(&client, &models).await;
+                        // The reload rebuilds the catalog asynchronously; keep a
+                        // delayed refresh even if the SSE model.updated is missed.
+                        model_refresh_due = Some(Instant::now() + Duration::from_millis(600));
                         if let Ok(mut q) = worker_pending.lock() {
                             q.push(svc_line(now_ms(), i18n::K_AUTH_SIGNED_IN, &[]));
                         }
@@ -1868,21 +1904,40 @@ fn append_locked_models(flat: &mut Vec<serde_json::Value>) {
     }
 }
 
-/// Load providers/models and flatten for QML.
-async fn refresh_models(client: &impl api::OpenCodeApi, models: &Arc<std::sync::Mutex<String>>) {
+/// Event kinds after which the server's `/api/model` catalog may have changed
+/// (credential login/logout, provider/config reload, async catalog build).
+fn is_model_catalog_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        v2keys::MODEL_UPDATED
+            | v2keys::PROVIDER_UPDATED
+            | v2keys::INTEGRATION_UPDATED
+            | v2keys::CREDENTIAL_UPDATED
+            | v2keys::CREDENTIAL_SWITCHED
+            | v2keys::CONFIG_UPDATED
+            | v2keys::MODELS_DEV_REFRESHED
+    )
+}
+
+/// Load providers/models and flatten for QML. Returns `Some(true)` when the
+/// server listed at least one model (the locked-catalog fallback does not
+/// count), `Some(false)` when the list is still empty, `None` on HTTP error.
+async fn refresh_models(client: &impl api::OpenCodeApi, models: &Arc<std::sync::Mutex<String>>) -> Option<bool> {
     let v = match client.providers().await {
         Ok(v) => v,
         Err(e) => {
             log::error!("providers: {e}");
-            return;
+            return None;
         }
     };
     let mut flat: Vec<serde_json::Value> = Vec::new();
+    let mut server_models = 0usize;
     if let Some(providers) = v["providers"].as_array() {
         for p in providers {
             let pid = p["id"].as_str().unwrap_or("");
             let pname = p["name"].as_str().unwrap_or(pid);
             if let Some(models_map) = p["models"].as_object() {
+                server_models += models_map.len();
                 let mut entries: Vec<(&String, &serde_json::Value)> = models_map.iter().collect();
                 entries.sort_by(|a, b| a.0.cmp(b.0));
                 for (mid, m) in entries {
@@ -1911,10 +1966,15 @@ async fn refresh_models(client: &impl api::OpenCodeApi, models: &Arc<std::sync::
         }
     }
     append_locked_models(&mut flat);
+    let total_models = flat.len();
     let json = serde_json::Value::Array(flat).to_string();
     if let Ok(mut g) = models.lock() {
         *g = json;
     }
+    log::info!(
+        "model catalog refreshed: {server_models} server model(s), {total_models} total"
+    );
+    Some(server_models > 0)
 }
 
 /// Scan system sound directories and build JSON `[{name,path}]` for QML selection
@@ -2013,7 +2073,7 @@ fn history_lines_v2(
     subagent_sessions: &std::collections::HashMap<String, String>,
 ) -> HistoryV2 {
     use opencode_client::types::v2::message::{
-        subagent_session, CompactionStatus, Content, MessageBody, MessageInfo,
+        subagent_session, CompactionStatus, Content, IdleOutcome, MessageBody, MessageInfo,
         ToolState as V2ToolState,
     };
     let mut msgs: Vec<MessageInfo> = Vec::new();
@@ -2160,7 +2220,25 @@ fn history_lines_v2(
                     model.variant.as_deref().unwrap_or(""),
                 ));
             }
-            // Agent/location switches, synthetic/system/skill/shell/idle messages
+            // A failed idle record stores the error that ended the turn (e.g.
+            // provider.no-route for a vanished model). Show it just like the
+            // live `session.execution.failed` line, so reopening the session
+            // does not hide why the prompt went unanswered.
+            MessageBody::Idle { outcome, error } => {
+                if *outcome == IdleOutcome::Failed {
+                    if let Some(err) = error {
+                        if err.kind != v2keys::ERR_ABORTED && !err.message.is_empty() {
+                            let key = match err.kind.as_str() {
+                                v2keys::ERR_PROVIDER_AUTH => i18n::K_PROVIDER_KEY_REJECTED,
+                                v2keys::ERR_PROVIDER_NO_ROUTE => i18n::K_MODEL_UNAVAILABLE,
+                                _ => i18n::K_SERVER_ERROR,
+                            };
+                            lines.push(err_line(created, key, &[err.message.clone()]));
+                        }
+                    }
+                }
+            }
+            // Agent/location switches, synthetic/system/skill/shell messages
             // and unknown kinds do not render in the feed (mirrors the v1 path
             // skipping non-user/assistant roles).
             _ => {}

@@ -566,7 +566,7 @@ pub fn dispatch_v2(
         // A stopped or failed run leaves pending input parked with nothing
         // scheduled to deliver it (`core/src/session/execution.ts`). So can a
         // successful one: a steer-only resume never promotes queued prompts.
-        k::EXECUTION_SUCCEEDED | k::EXECUTION_INTERRUPTED | k::EXECUTION_FAILED => {
+        k::EXECUTION_SUCCEEDED | k::EXECUTION_INTERRUPTED => {
             if let Ok(d) = from_data::<v2::SessionIdleData>(env) {
                 set_turn_status(state, stream, &d.sessionID, SessionStatus::Idle);
                 if state.inbox.session() == Some(d.sessionID.as_str()) {
@@ -575,6 +575,24 @@ pub fn dispatch_v2(
             }
             true
         }
+        k::EXECUTION_FAILED => match from_data::<v2::ExecutionFailedData>(env) {
+            Ok(d) => {
+                set_turn_status(state, stream, &d.session_id, SessionStatus::Idle);
+                if state.inbox.session() == Some(d.session_id.as_str()) {
+                    state.inbox.pause_all();
+                }
+                if !is_aborted_error(d.error.as_ref()) {
+                    if error_type(d.error.as_ref()) == Some(k::ERR_PROVIDER_AUTH) {
+                        if let Some((provider, _)) = state.session_models.get(&d.session_id) {
+                            crate::auth::mark_rejected(provider);
+                        }
+                    }
+                    on_session_error_v2(stream, d.error.as_ref());
+                }
+                true
+            }
+            Err(e) => from_data_error(env, &e),
+        },
         // ── session inbox ─────────────────────────────────────────────
         k::SESSION_INBOX_ENQUEUED => match from_data::<InboxEnqueued>(env) {
             Ok(d) => {
@@ -761,6 +779,8 @@ pub fn dispatch_v2(
                     .to_string();
                 state.permissions.clear_session(&session);
                 log::info!("permission rejected: очередь очищена для {session:?}");
+            } else if !is_aborted_error(Some(&err)) {
+                on_session_error_v2(stream, Some(&err));
             }
             false
         }

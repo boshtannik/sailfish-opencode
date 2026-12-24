@@ -705,6 +705,82 @@ fn session_error_clears_a_pending_retry_token() {
     );
 }
 
+/// `session.execution.failed` carries the error that ended the turn. A failed
+/// model selection (`provider.no-route`) must appear in the feed instead of
+/// looking like a no-op; otherwise the user sends a prompt and nothing happens.
+#[test]
+fn execution_failed_surfaces_model_unavailable_error() {
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    *fx.status.lock().unwrap() = opencode_client::markers::STATUS_BUSY.to_string();
+    let mut state = DispatcherState::default();
+    let env = envelope(
+        k::EXECUTION_FAILED,
+        serde_json::json!({
+            "sessionID": "ses1",
+            "error": {
+                "type": "provider.no-route",
+                "message": "Model unavailable: opencode/deepseek-v4.1-flash"
+            }
+        }),
+    );
+    {
+        let mut stream = fx.stream(Some("ses1"));
+        assert!(dispatch_v2(&env, &mut state, &mut stream));
+    }
+    assert_eq!(
+        fx.status.lock().unwrap().as_str(),
+        opencode_client::markers::STATUS_IDLE
+    );
+    let q = fx.pending.lock().unwrap();
+    assert_eq!(q.len(), 1, "expected one error line, got {q:?}");
+    assert!(q[0].contains(opencode_client::i18n::K_MODEL_UNAVAILABLE), "{}", q[0]);
+    assert!(q[0].contains("Model unavailable: opencode/deepseek-v4.1-flash"), "{}", q[0]);
+}
+
+/// An aborted execution is a clean stop: its error must not paint a red line.
+#[test]
+fn execution_failed_abort_is_not_an_error() {
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    let env = envelope(
+        k::EXECUTION_FAILED,
+        serde_json::json!({
+            "sessionID": "ses1",
+            "error": { "type": "aborted", "message": "aborted" }
+        }),
+    );
+    {
+        let mut stream = fx.stream(Some("ses1"));
+        assert!(dispatch_v2(&env, &mut state, &mut stream));
+    }
+    assert!(fx.pending.lock().unwrap().is_empty());
+}
+
+/// A `session.error` with a real provider error is surfaced too (not just the
+/// permission-rejected cleanup branch).
+#[test]
+fn session_error_surfaces_the_error_message() {
+    use opencode_client::types::v2::keys as k;
+    let mut fx = Fixture::new();
+    let mut state = DispatcherState::default();
+    let env = envelope(
+        k::SESSION_ERROR,
+        serde_json::json!({
+            "sessionID": "ses1",
+            "error": { "type": "provider.no-route", "message": "No route for the model" }
+        }),
+    );
+    {
+        let mut stream = fx.stream(Some("ses1"));
+        dispatch_v2(&env, &mut state, &mut stream);
+    }
+    let q = fx.pending.lock().unwrap();
+    assert_eq!(q.len(), 1, "expected one error line, got {q:?}");
+    assert!(q[0].contains("No route for the model"), "{}", q[0]);
+}
+
 /// `session.status retry` is the server's own word: the shown session gets
 /// the retry banner token (the FSM records busy-with-a-deadline) and the
 /// main loop no longer has to parse the event itself.

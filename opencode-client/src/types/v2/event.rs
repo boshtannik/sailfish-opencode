@@ -254,6 +254,17 @@ pub struct SessionIdleData {
     pub sessionID: String,
 }
 
+/// `session.execution.failed` `data` — a failed turn carries the structured
+/// error that ended it (`{sessionID, error}`). The error must be surfaced in
+/// the feed; otherwise a model/provider failure looks like a no-op.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExecutionFailedData {
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+    #[serde(default)]
+    pub error: Option<serde_json::Value>,
+}
+
 /// `session.model.selected` `data` — the session's current model.
 /// The v2 server emits this only when the model is (re)selected; `GET
 /// /api/session[/{id}]` does not carry the model, so this is how the UI learns
