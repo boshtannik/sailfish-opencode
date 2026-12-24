@@ -386,14 +386,22 @@ ApplicationWindow {
     // Saved ("always allow") rules of the server
     // (`[{id,action,resource,projectID}]`).
     property var savedPermissions: []
+    // Mirror of the policy names in `permission_policy.rs`.
+    readonly property string kPolicyDefault: "default"
+    readonly property string kPolicyAskRemember: "ask"
+    readonly property string kPolicyAskEach: "each"
+    readonly property string kPolicyEssential: "essential"
+    readonly property string kPolicyAllow: "allow"
     // Global opencode permission policy from config (read/write via bridge).
     property var globalPermissionPolicy: ({
-        "policy": "default",
+        "policy": app.kPolicyDefault,
         "configPath": "",
         "writable": true,
         "warning": "",
         "restartRequired": false
     })
+    readonly property bool permissionAskEach: globalPermissionPolicy
+        && globalPermissionPolicy.policy === kPolicyAskEach
     function refreshGlobalPermissionPolicy() {
         var raw = bridge.permission_policy_json()
         if (raw) {
@@ -404,11 +412,20 @@ ApplicationWindow {
             }
         }
     }
+    function revokeSavedPermissionsForAskEach() {
+        var list = app.savedPermissions || []
+        for (var i = 0; i < list.length; i++) {
+            if (list[i] && list[i].id)
+                app.removeSavedPermission(list[i].id)
+        }
+    }
     function setGlobalPermissionPolicy(policy) {
         var raw = bridge.set_permission_policy(policy)
         if (raw) {
             try {
                 globalPermissionPolicy = JSON.parse(raw)
+                if (globalPermissionPolicy.policy === app.kPolicyAskEach)
+                    app.revokeSavedPermissionsForAskEach()
             } catch (e) {
                 console.log("setGlobalPermissionPolicy parse error", e, raw)
             }
@@ -1159,6 +1176,8 @@ ApplicationWindow {
         if (app.pollChanged("savedPermissions", spj)) {
             try {
                 app.savedPermissions = JSON.parse(spj)
+                if (app.permissionAskEach && app.savedPermissions.length > 0)
+                    app.revokeSavedPermissionsForAskEach()
             } catch (e) {
                 console.log("saved permissions parse error: " + e)
             }
@@ -1816,6 +1835,7 @@ ApplicationWindow {
         // (visually "the setting does not survive a restart"). poll() reads
         // settings_json() and applies it to app.workdir.
         bridge.get_settings()
+        app.refreshGlobalPermissionPolicy()
         app.voiceCmd(app.cmdTtsMode, app.ttsMode)
     }
 
@@ -1940,6 +1960,8 @@ ApplicationWindow {
     // answer (the request leaves the queue). If the answer fails, the card
     // stays and shows the error — so the request can be answered again.
     function answerPermission(session, id, response) {
+        if (response === app.replyAlways && app.permissionAskEach)
+            response = app.replyOnce
         bridge.answer_permission(session, id, response, app.permissionReason)
         app.permissionReason = ""
     }
@@ -2512,6 +2534,16 @@ ApplicationWindow {
                             height: Theme.paddingSmall
                         }
 
+                        Label {
+                            visible: app.permissionAskEach
+                            text: qsTr("Ask every time: every request must be answered individually.")
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            color: Theme.secondaryColor
+                            font.pixelSize: app.fs(Theme.fontSizeSmall)
+                        }
+
                         Button {
                             text: qsTr("Allow once")
                             anchors.horizontalCenter: parent.horizontalCenter
@@ -2526,6 +2558,7 @@ ApplicationWindow {
                             }
                         }
                         Button {
+                            visible: !app.permissionAskEach
                             text: qsTr("Always allow")
                             anchors.horizontalCenter: parent.horizontalCenter
                             enabled: app.currentPermission !== null

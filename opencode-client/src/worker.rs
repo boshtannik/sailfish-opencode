@@ -977,6 +977,19 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                             if session.is_empty() || id.is_empty() {
                                 continue;
                             }
+                            // "Ask every time" disables remembering approvals even
+                            // if a stale caller sends `always`; the bridge/QML also
+                            // hide that option, this keeps the server consistent.
+                            let response = if *response == PermissionReplyKind::Always
+                                && !Settings::load().permission_remember
+                            {
+                                log::info!(
+                                    "permission {session}/{id}: ask-every-time mode, treating always as once"
+                                );
+                                PermissionReplyKind::Once
+                            } else {
+                                *response
+                            };
                             // Mock permission doesn't exist on server — just remove from queue.
                             // (This branch is only in debug build; no point looking for mock-session in release.)
                             #[cfg(debug_assertions)]
@@ -989,7 +1002,7 @@ pub async fn run_stream<A: api::OpenCodeApi>(
                                 continue;
                             }
                             match client
-                                .answer_permission(session, id, response, message.as_deref())
+                                .answer_permission(session, id, &response, message.as_deref())
                                 .await
                             {
                                 Ok(true) => {
@@ -2773,6 +2786,27 @@ async fn refresh_saved_permissions_json(
             return;
         }
     };
+    // "Ask every time" must not let previous "Always allow" rules bypass the
+    // prompt: revoke every stored rule and publish an empty list.
+    if !list.is_empty() && !Settings::load().permission_remember {
+        for p in &list {
+            match client.remove_saved_permission(&p.id).await {
+                Ok(true) => log::info!(
+                    "saved permission {} revoked (ask-every-time mode)",
+                    p.id
+                ),
+                Ok(false) => log::warn!(
+                    "saved permission {}: server did not accept removal",
+                    p.id
+                ),
+                Err(e) => log::warn!("remove_saved_permission {}: {e}", p.id),
+            }
+        }
+        if let Ok(mut g) = saved.lock() {
+            *g = "[]".to_string();
+        }
+        return;
+    }
     let arr: Vec<serde_json::Value> = list
         .iter()
         .map(|p| {

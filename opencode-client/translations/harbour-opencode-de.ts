@@ -379,13 +379,43 @@
     </message>
     <message>
         <location filename="../qml/pages/GlobalSettingsPage.qml" line="427"/>
-        <source>Ask for actions</source>
-        <translation>Vor Aktionen fragen</translation>
+        <source>Ask once, then remember</source>
+        <translation>Einmal fragen und merken</translation>
     </message>
     <message>
         <location filename="../qml/pages/GlobalSettingsPage.qml" line="428"/>
         <source>Allow all actions (dangerous)</source>
         <translation>Alle Aktionen erlauben (gefährlich)</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/GlobalSettingsPage.qml" line="546"/>
+        <source>Ask every time</source>
+        <translation>Jedes Mal fragen</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/GlobalSettingsPage.qml" line="547"/>
+        <source>Essential actions only</source>
+        <translation>Nur wesentliche Aktionen</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/GlobalSettingsPage.qml" line="565"/>
+        <source>Asks before every action; choosing “Always allow” remembers the rule for the project.</source>
+        <translation>Fragt vor jeder Aktion; „Immer erlauben“ merkt sich die Regel für das Projekt.</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/GlobalSettingsPage.qml" line="576"/>
+        <source>Every request must be answered separately; saved “always allow” rules are revoked and not used.</source>
+        <translation>Jede Anfrage muss einzeln beantwortet werden; gespeicherte „Immer erlauben“-Regeln werden widerrufen und nicht verwendet.</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/GlobalSettingsPage.qml" line="587"/>
+        <source>Asks only before shell commands, file edits and access outside the project; reads and searches run without asking.</source>
+        <translation>Fragt nur vor Shell-Befehlen, Dateiänderungen und Zugriff außerhalb des Projekts; Lesen und Suchen laufen ohne Nachfrage.</translation>
+    </message>
+    <message>
+        <location filename="../../i18n/qml-src/harbour-opencode.qml" line="2518"/>
+        <source>Ask every time: every request must be answered individually.</source>
+        <translation>Jedes Mal fragen: Jede Anfrage muss einzeln beantwortet werden.</translation>
     </message>
     <message>
         <location filename="../qml/pages/GlobalSettingsPage.qml" line="449"/>

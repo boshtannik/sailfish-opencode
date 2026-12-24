@@ -13,6 +13,7 @@ pub mod cmd;
 pub mod event;
 pub mod i18n;
 pub mod markers;
+pub mod permission_policy;
 pub mod server;
 pub mod settings;
 pub mod state;

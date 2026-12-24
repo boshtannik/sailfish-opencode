@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::cmd::Cmd;
 use crate::i18n::{err_line, now_ms};
+use crate::permission_policy::{classify_config, apply_policy, PermissionPolicy, POLICY_CUSTOM};
 use crate::settings::Settings;
 use crate::state::message_id::new_message_id;
 use crate::types::v2::permission::PermissionReplyKind;
@@ -493,7 +494,8 @@ pub struct AppBridge {
         QString::from(global_permission_policy_json())
     }),
     /// QML: set global agent permission policy in opencode config.
-    /// `policy`: "default" | "ask" | "allow". Returns same JSON shape as permission_policy_json plus `ok`.
+    /// `policy`: "default" | "ask" | "each" | "essential" | "allow".
+    /// Returns same JSON shape as permission_policy_json plus `ok`.
     set_permission_policy: qt_method!(fn set_permission_policy(&self, policy: QString) -> QString {
         let policy = policy.to_string();
         log::info!("QML set_permission_policy {policy:?}");
@@ -859,91 +861,72 @@ fn opencode_global_config_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(xdg).join("opencode")
 }
 
+fn read_config_json(path: &std::path::Path) -> Result<serde_json::Value, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Cannot read config: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("Config is not valid JSON: {e}"))
+}
+
 fn global_permission_policy_json() -> String {
     let dir = opencode_global_config_dir();
     let jsonc = dir.join("opencode.jsonc");
     let json = dir.join("opencode.json");
+    let remember_allowed = Settings::load().permission_remember;
 
-    if jsonc.exists() {
-        // JSONC may contain comments/trailing commas; don't overwrite it.
-        let policy = read_permission_policy_from_file(&jsonc).unwrap_or_else(|| "unknown".to_string());
+    let (target, is_jsonc) = if jsonc.exists() {
+        (jsonc, true)
+    } else {
+        (json, false)
+    };
+    if !target.exists() {
         return serde_json::json!({
-            "policy": policy,
-            "configPath": jsonc.to_string_lossy(),
-            "writable": false,
-            "warning": "opencode.jsonc detected; edit it manually to change permission policy."
+            "policy": PermissionPolicy::Default.name(),
+            "configPath": target.to_string_lossy(),
+            "writable": true,
         })
         .to_string();
     }
 
-    if json.exists() {
-        let policy = read_permission_policy_from_file(&json).unwrap_or_else(|| "unknown".to_string());
-        let writable = serde_json::from_str::<serde_json::Value>(
-            &std::fs::read_to_string(&json).unwrap_or_default(),
-        )
-        .is_ok();
-        let mut obj = serde_json::json!({
-            "policy": policy,
-            "configPath": json.to_string_lossy(),
-            "writable": writable,
+    let parsed = read_config_json(&target).ok();
+    let policy = parsed
+        .as_ref()
+        .and_then(|v| classify_config(v, remember_allowed))
+        .unwrap_or_else(|| "unknown".to_string());
+    let writable = parsed.is_some();
+    let mut obj = serde_json::json!({
+        "policy": policy,
+        "configPath": target.to_string_lossy(),
+        "writable": writable,
+    });
+    if !writable {
+        let name = if is_jsonc { "opencode.jsonc" } else { "opencode.json" };
+        obj["warning"] = serde_json::Value::String(if is_jsonc {
+            format!("{name} contains comments or is not valid JSON; edit it manually to change permission policy.")
+        } else {
+            format!("{name} is not valid JSON; not overwriting it.")
         });
-        if !writable {
-            obj["warning"] = serde_json::Value::String(
-                "opencode.json is not valid JSON; not overwriting it.".to_string(),
-            );
-        }
-        return obj.to_string();
+    } else if policy == POLICY_CUSTOM {
+        let name = if is_jsonc { "opencode.jsonc" } else { "opencode.json" };
+        obj["warning"] = serde_json::Value::String(format!(
+            "Custom permission rules in {name}; choosing a mode replaces them."
+        ));
     }
-
-    serde_json::json!({
-        "policy": "default",
-        "configPath": json.to_string_lossy(),
-        "writable": true,
-    })
-    .to_string()
-}
-
-fn read_permission_policy_from_file(path: &std::path::Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let perm = v.get("permission")?;
-    match perm {
-        serde_json::Value::String(s) if s == "allow" => Some("allow".to_string()),
-        serde_json::Value::String(s) if s == "ask" => Some("ask".to_string()),
-        serde_json::Value::String(s) if s == "deny" => Some("deny".to_string()),
-        serde_json::Value::Object(map) => {
-            if map.get("*") == Some(&serde_json::Value::String("allow".to_string())) {
-                Some("allow".to_string())
-            } else if map.get("*") == Some(&serde_json::Value::String("ask".to_string())) {
-                Some("ask".to_string())
-            } else if map.get("*") == Some(&serde_json::Value::String("deny".to_string())) {
-                Some("deny".to_string())
-            } else {
-                Some("custom".to_string())
-            }
-        }
-        _ => Some("custom".to_string()),
-    }
+    obj.to_string()
 }
 
 fn set_global_permission_policy(policy: &str) -> String {
     let dir = opencode_global_config_dir();
     let jsonc = dir.join("opencode.jsonc");
     let json = dir.join("opencode.json");
+    let remember_allowed = Settings::load().permission_remember;
 
-    if jsonc.exists() {
-        return serde_json::json!({
-            "ok": false,
-            "policy": read_permission_policy_from_file(&jsonc).unwrap_or_else(|| "unknown".to_string()),
-            "configPath": jsonc.to_string_lossy(),
-            "writable": false,
-            "warning": "opencode.jsonc detected; edit it manually to change permission policy."
-        })
-        .to_string();
-    }
+    let (target, is_jsonc) = if jsonc.exists() {
+        (jsonc, true)
+    } else {
+        (json, false)
+    };
+    let name = if is_jsonc { "opencode.jsonc" } else { "opencode.json" };
 
-    let target = if json.exists() { json.clone() } else { json.clone() };
-    let mut root = if target.exists() {
+    let existing = if target.exists() {
         let text = match std::fs::read_to_string(&target) {
             Ok(t) => t,
             Err(e) => {
@@ -958,59 +941,60 @@ fn set_global_permission_policy(policy: &str) -> String {
             }
         };
         match serde_json::from_str::<serde_json::Value>(&text) {
-            Ok(serde_json::Value::Object(map)) => serde_json::Value::Object(map),
+            Ok(serde_json::Value::Object(map)) => Some(serde_json::Value::Object(map)),
             Ok(_) => {
                 return serde_json::json!({
                     "ok": false,
                     "policy": "unknown",
                     "configPath": target.to_string_lossy(),
                     "writable": false,
-                    "warning": "opencode.json root is not an object; not overwriting it."
+                    "warning": format!("{name} root is not an object; not overwriting it.")
                 })
                 .to_string();
             }
             Err(e) => {
+                let why = if is_jsonc {
+                    format!("{name} contains comments or is not valid JSON; edit it manually to change permission policy ({e}).")
+                } else {
+                    format!("{name} is not valid JSON; not overwriting it ({e}).")
+                };
                 return serde_json::json!({
                     "ok": false,
                     "policy": "unknown",
                     "configPath": target.to_string_lossy(),
                     "writable": false,
-                    "warning": format!("opencode.json is not valid JSON; not overwriting it ({e}).")
+                    "warning": why
                 })
                 .to_string();
             }
         }
     } else {
-        serde_json::json!({})
+        None
     };
 
+    let Some(parsed_policy) = PermissionPolicy::from_name(policy) else {
+        let current = existing
+            .as_ref()
+            .and_then(|v| classify_config(v, remember_allowed))
+            .unwrap_or_else(|| PermissionPolicy::Default.name().to_string());
+        return serde_json::json!({
+            "ok": false,
+            "policy": current,
+            "configPath": target.to_string_lossy(),
+            "writable": true,
+            "warning": format!("Unknown policy: {policy}")
+        })
+        .to_string();
+    };
+
+    let mut root = existing.unwrap_or_else(|| serde_json::json!({}));
     let obj = root.as_object_mut().unwrap();
-    match policy {
-        "allow" => {
-            obj.insert("permission".to_string(), serde_json::Value::String("allow".to_string()));
-        }
-        "ask" => {
-            obj.insert("permission".to_string(), serde_json::Value::String("ask".to_string()));
-        }
-        "default" => {
-            obj.remove("permission");
-        }
-        _ => {
-            return serde_json::json!({
-                "ok": false,
-                "policy": read_permission_policy_from_file(&target).unwrap_or_else(|| "default".to_string()),
-                "configPath": target.to_string_lossy(),
-                "writable": true,
-                "warning": format!("Unknown policy: {policy}")
-            })
-            .to_string();
-        }
-    }
+    apply_policy(obj, parsed_policy);
 
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return serde_json::json!({
             "ok": false,
-            "policy": policy,
+            "policy": parsed_policy.name(),
             "configPath": target.to_string_lossy(),
             "writable": false,
             "warning": format!("Cannot create config dir: {e}")
@@ -1023,7 +1007,7 @@ fn set_global_permission_policy(policy: &str) -> String {
         Err(e) => {
             return serde_json::json!({
                 "ok": false,
-                "policy": policy,
+                "policy": parsed_policy.name(),
                 "configPath": target.to_string_lossy(),
                 "writable": false,
                 "warning": format!("Cannot serialize config: {e}")
@@ -1035,7 +1019,7 @@ fn set_global_permission_policy(policy: &str) -> String {
     if let Err(e) = std::fs::write(&target, pretty) {
         return serde_json::json!({
             "ok": false,
-            "policy": policy,
+            "policy": parsed_policy.name(),
             "configPath": target.to_string_lossy(),
             "writable": false,
             "warning": format!("Cannot write config: {e}")
@@ -1043,9 +1027,16 @@ fn set_global_permission_policy(policy: &str) -> String {
         .to_string();
     }
 
+    // "Ask every time" shares the server ruleset with "Ask once, then
+    // remember"; this local flag tells the worker/dialog not to remember
+    // approvals and to revoke existing saved rules.
+    let mut settings = Settings::load();
+    settings.permission_remember = parsed_policy.remembers_approvals();
+    settings.save();
+
     serde_json::json!({
         "ok": true,
-        "policy": policy,
+        "policy": parsed_policy.name(),
         "configPath": target.to_string_lossy(),
         "writable": true,
         "restartRequired": true

@@ -537,17 +537,21 @@ Item {
                 currentIndex: {
                     var p = (appWindow && appWindow.globalPermissionPolicy)
                             ? appWindow.globalPermissionPolicy.policy : "default"
-                    if (p === "allow") return 2
+                    if (p === "allow") return 4
+                    if (p === "essential") return 3
+                    if (p === "each") return 2
                     if (p === "ask") return 1
                     return 0
                 }
                 menu: ContextMenu {
                     MenuItem { text: qsTr("Server default") }
-                    MenuItem { text: qsTr("Ask for actions") }
+                    MenuItem { text: qsTr("Ask once, then remember") }
+                    MenuItem { text: qsTr("Ask every time") }
+                    MenuItem { text: qsTr("Essential actions only") }
                     MenuItem { text: qsTr("Allow all actions (dangerous)") }
                 }
                 onCurrentIndexChanged: {
-                    var map = ["default", "ask", "allow"]
+                    var map = ["default", "ask", "each", "essential", "allow"]
                     if (currentIndex < 0 || currentIndex >= map.length)
                         return
                     var next = map[currentIndex]
@@ -558,6 +562,39 @@ Item {
                     if (appWindow)
                         appWindow.setGlobalPermissionPolicy(next)
                 }
+            }
+
+            Label {
+                visible: appWindow && appWindow.globalPermissionPolicy
+                         && appWindow.globalPermissionPolicy.policy === "ask"
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                text: qsTr("Asks before every action; choosing “Always allow” remembers the rule for the project.")
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+            }
+
+            Label {
+                visible: appWindow && appWindow.globalPermissionPolicy
+                         && appWindow.globalPermissionPolicy.policy === "each"
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                text: qsTr("Every request must be answered separately; saved “always allow” rules are revoked and not used.")
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
+            }
+
+            Label {
+                visible: appWindow && appWindow.globalPermissionPolicy
+                         && appWindow.globalPermissionPolicy.policy === "essential"
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                text: qsTr("Asks only before shell commands, file edits and access outside the project; reads and searches run without asking.")
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: appWindow.fs(Theme.fontSizeExtraSmall)
             }
 
             Label {

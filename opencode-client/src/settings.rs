@@ -7,16 +7,26 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+fn default_permission_remember() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default = "default_workdir")]
     pub workdir: String,
+    /// Whether the permission dialog may remember approvals ("Always allow").
+    /// Off in the "Ask every time" policy; `Settings::save` persists it next
+    /// to the workdir so the worker can clear saved rules at startup.
+    #[serde(default = "default_permission_remember")]
+    pub permission_remember: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             workdir: default_workdir(),
+            permission_remember: default_permission_remember(),
         }
     }
 }

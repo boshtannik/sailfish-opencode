@@ -6,4 +6,4 @@ Icon=harbour-opencode
 Exec=harbour-opencode
 
 [X-Sailjail]
-Sandboxing=Disabled
+Permissions=Internet;Microphone;UserDirs

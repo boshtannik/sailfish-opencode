@@ -1,7 +1,7 @@
 Name:       harbour-opencode
 Summary:    Native opencode client for Sailfish OS
 Version:    1.2.0
-Release:    1
+Release:    4
 Group:      Qt/Qt
 License:    MIT
 URL:        https://github.com/boshtannik/sailfish-opencode
@@ -24,18 +24,26 @@ BuildRequires:  qt5-qttools-linguist
 %global __strip /bin/true
 
 # Heavy *helper* payload (bundled opencode, whisper-cli, piper) is installed
-# under %{payloaddir} on the /home partition — a large (tens of GB) separate
-# filesystem — and only the /usr/libexec/%{name} symlink lives in /usr (on the
-# small, often-full root partition). The client addresses these helpers by
-# absolute /usr/libexec paths, which resolve through the symlink; the desktop
-# file disables sailjail sandboxing, so /home is reachable at runtime.
+# under the payload dir on the /home partition — a large (tens of GB) separate
+# filesystem — and only the /usr/libexec/harbour-opencode symlink lives in
+# /usr (on the small, often-full root partition). The client addresses these
+# helpers by absolute /usr/libexec paths, which resolve through the symlink.
 #
-# NOTE: the GUI launcher (harbour-opencode) MUST stay a real file in %{_bindir}.
+# Sailjail hides /home/harbour-opencode (Firejail's /home cleanup only exposes
+# the current user's home), so the payload lives inside the app's Sailjail
+# data directory (~/.local/share/harbour-opencode, automatically whitelisted
+# for any app named harbour-opencode); the "runtime" subdirectory keeps it
+# separate from the user's voice models in that directory. The desktop file
+# enables the sandbox with X-Sailjail Permissions;
+# /etc/sailjail/permissions/harbour-opencode.profile adds the opencode dirs
+# and the command set used by agent shell tools.
+#
+# NOTE: the GUI launcher (harbour-opencode) MUST stay a real file in /usr/bin.
 # libsailfishapp derives the app data dir from the *executable's directory*
 # (SailfishAppPriv::dataDir replaces the last path component of the exe's dir
-# with "share/"). A symlinked launcher resolves to /home/%{name}, so the app
-# would look for its QML under /home/share/%{name} → white screen.
-%define payloaddir /home/%{name}
+# with "share/"). A symlinked launcher resolves to the payload dir, so the app
+# would look for its QML under .../share/harbour-opencode → white screen.
+%define payloaddir /home/defaultuser/.local/share/%{name}/runtime
 
 %description
 Native client for the opencode AI coding agent. Connects to the local
@@ -120,6 +128,8 @@ for size in 86x86 108x108 128x128 172x172; do
     %{buildroot}%{_datadir}/icons/hicolor/$size/apps/harbour-opencode.png
 done
 install -Dm 644 harbour-opencode.desktop -t %{buildroot}%{_datadir}/applications
+install -Dm 644 packaging/%{name}.profile \
+  %{buildroot}%{_sysconfdir}/sailjail/permissions/%{name}.profile
 install -d %{buildroot}%{_datadir}/%{name}
 cp -r opencode-client/qml %{buildroot}%{_datadir}/%{name}/qml
 # Translations (.qm) for the system locale (install -m sets owner/permissions).
@@ -152,6 +162,7 @@ fi
 %{_datadir}/%{name}/translations
 %{_datadir}/%{name}/models.json
 %{_datadir}/applications/%{name}.desktop
+%config(noreplace) %{_sysconfdir}/sailjail/permissions/%{name}.profile
 %{_datadir}/icons/hicolor/86x86/apps/%{name}.png
 %{_datadir}/icons/hicolor/108x108/apps/%{name}.png
 %{_datadir}/icons/hicolor/128x128/apps/%{name}.png

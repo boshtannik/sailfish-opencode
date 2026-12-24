@@ -379,12 +379,42 @@
     </message>
     <message>
         <location filename="../qml/pages/GlobalSettingsPage.qml" line="427"/>
-        <source>Ask for actions</source>
+        <source>Ask once, then remember</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <location filename="../qml/pages/GlobalSettingsPage.qml" line="428"/>
         <source>Allow all actions (dangerous)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/GlobalSettingsPage.qml" line="546"/>
+        <source>Ask every time</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/GlobalSettingsPage.qml" line="547"/>
+        <source>Essential actions only</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/GlobalSettingsPage.qml" line="565"/>
+        <source>Asks before every action; choosing “Always allow” remembers the rule for the project.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/GlobalSettingsPage.qml" line="576"/>
+        <source>Every request must be answered separately; saved “always allow” rules are revoked and not used.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/GlobalSettingsPage.qml" line="587"/>
+        <source>Asks only before shell commands, file edits and access outside the project; reads and searches run without asking.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../i18n/qml-src/harbour-opencode.qml" line="2518"/>
+        <source>Ask every time: every request must be answered individually.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

@@ -125,7 +125,8 @@ echo "release: $REL -> $((REL + 1))"
   ls -d third_party/whisper.cpp
   # Piper (TTS): a ready-made static aarch64 build (reference) — we unpack it
   # into the cache, then the spec installs it into %{payloaddir}/piper
-  # (/home/harbour-opencode/piper, symlinked from /usr/libexec/harbour-opencode).
+  # (/home/defaultuser/.local/share/harbour-opencode/runtime/piper, symlinked from
+  # /usr/libexec/harbour-opencode).
   if [ ! -e "$HOME/cargo-cache/piper-aarch64/piper/piper" ]; then
     curl -fsSL -o /tmp/piper-aarch64.tar.gz \
       "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_aarch64.tar.gz"
@@ -135,8 +136,9 @@ echo "release: $REL -> $((REL + 1))"
   fi
   find "$HOME/cargo-cache/piper-aarch64" -maxdepth 2 -name piper -type f
   ls -l "$HOME/cargo-cache/piper-aarch64/piper"
-  # opencode CLI: we bundle the arm64 binary into the RPM (/home/harbour-opencode/opencode,
-  # symlinked from /usr/libexec/harbour-opencode/opencode)
+  # opencode CLI: we bundle the arm64 binary into the RPM
+  # (/home/defaultuser/.local/share/harbour-opencode/runtime/opencode, symlinked
+  # from /usr/libexec/harbour-opencode/opencode)
   # so the client does not depend on a separately installed opencode or conflict with it via PATH.
   #
   # opencode has TWO release lines (see vault/Разведка-v2.md §10):
@@ -179,12 +181,13 @@ echo "release: $REL -> $((REL + 1))"
   OC_RPM="$(pwd)/$(ls RPMS/*.rpm | head -1)"
   echo "проверяю opencode внутри RPM: $OC_RPM"
   rm -rf /tmp/ocverify && mkdir -p /tmp/ocverify && cd /tmp/ocverify
-  rpm2cpio "$OC_RPM" | cpio -id --quiet "./home/harbour-opencode/opencode" >/dev/null 2>&1 || true
-  if [ ! -f home/harbour-opencode/opencode ]; then
+  OC_REL="./home/defaultuser/.local/share/harbour-opencode/runtime/opencode"
+  rpm2cpio "$OC_RPM" | cpio -id --quiet "$OC_REL" >/dev/null 2>&1 || true
+  if [ ! -f home/defaultuser/.local/share/harbour-opencode/runtime/opencode ]; then
     echo "ОШИБКА: не удалось извлечь opencode из RPM (rpm2cpio/cpio)"
     exit 1
   fi
-  OC_VERIFY="$(sha256sum home/harbour-opencode/opencode | awk "{print \$1}")"
+  OC_VERIFY="$(sha256sum home/defaultuser/.local/share/harbour-opencode/runtime/opencode | awk "{print \$1}")"
   echo "opencode в RPM sha256: $OC_VERIFY"
   if [ "$OC_VERIFY" != "$OC_SHA256" ]; then
     echo "ОШИБКА: в RPM уехал НЕ пинированный opencode."
